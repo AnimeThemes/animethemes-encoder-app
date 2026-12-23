@@ -5,21 +5,46 @@ on:
   push:
     tags:
       - 'v*'
+    # Tags cannot use the cache of another tag, only the one from main.
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/windows-release.yml'
 
 permissions:
   contents: read
 
+# Several pushes in a row build only the first and the newest one. The running
+# build is not cancelled, because it saves the cache when it ends.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Pushes to main only compile, which keeps the cache up to date.
+      PACKAGE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build portable application
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build application
+        run: cargo build --release --locked
+      - name: Create portable package
+        if: env.PACKAGE == 'true'
         shell: pwsh
-        run: ./scripts/package-windows.ps1
+        run: ./scripts/package-windows.ps1 -SkipBuild
       - uses: actions/upload-artifact@v4
+        if: env.PACKAGE == 'true'
         with:
           name: AnimeThemes-Encoder-windows-x64
           path: dist/AnimeThemes-Encoder-windows-x64.zip

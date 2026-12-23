@@ -8,7 +8,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const DEFAULT_REPOSITORY: &str = "AnimeThemes/animethemes-encoder-rs";
+const DEFAULT_REPOSITORY: &str = "AnimeThemes/animethemes-encoder-app";
 
 #[derive(Clone, Deserialize)]
 pub struct ReleaseAsset {
