@@ -1,0 +1,224 @@
+use super::*;
+
+impl EncoderApp {
+    pub(super) fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        for timestamp in [Timestamp::Start, Timestamp::End] {
+            let dirty = self.video_editor.as_ref().is_some_and(|e| e.dirty[timestamp.index()]);
+            if dirty && !self.commit_timestamp(timestamp, window, cx) {
+                return false;
+            }
+        }
+        if !self.commit_selection(window, cx) {
+            return false;
+        }
+
+        let Some(editor) = self.video_editor.as_mut() else {
+            return false;
+        };
+        if editor.end <= editor.start {
+            editor.input_error = Some("End must be after start.".into());
+            cx.notify();
+            return false;
+        }
+
+        match editor.target {
+            Target::Sequence { id, .. } => {
+                let sequence = self.form.sequence_mut(id);
+                sequence.set_start(editor.start, window, cx);
+                sequence.set_end(editor.end, window, cx);
+                sequence.audio_regions = editor.regions.clone();
+            }
+            Target::Job => {
+                if let Some(edit) = &mut self.edit {
+                    edit.start = editor.start;
+                    edit.end = editor.end;
+                    edit.audio_regions = editor.regions.clone();
+                }
+            }
+            Target::Result => {}
+        }
+        editor.input_error = None;
+        cx.notify();
+        true
+    }
+
+    fn load_editor_sequence(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        let Target::Sequence { source, .. } = editor.target else {
+            return;
+        };
+        let sequence = self.form.sequence(id);
+        editor.target = Target::Sequence { source, id };
+        editor.start = sequence.start_time(cx).unwrap_or(0.).clamp(0., editor.duration);
+        editor.end = sequence
+            .end_time(cx)
+            .ok()
+            .flatten()
+            .unwrap_or(editor.duration)
+            .clamp(editor.start, editor.duration);
+        editor.regions = sequence.audio_regions.clone();
+        editor.selection = Selection::None;
+        editor.wave_view = None;
+        editor.drag = None;
+        editor.sync_selection(window, cx);
+        editor.sync_range(window, cx);
+        let start = editor.start;
+        self.seek_to(start, window, cx);
+    }
+
+    fn edit_editor_sequence(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_editor(window, cx) {
+            self.load_editor_sequence(id, window, cx);
+        }
+    }
+
+    fn add_editor_sequence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_editor(window, cx) {
+            return;
+        }
+        let editor = self.video_editor.as_ref().unwrap();
+        let Target::Sequence { source, .. } = editor.target else {
+            return;
+        };
+        let start = if editor.end < editor.duration { editor.end } else { 0. };
+        self.form.add_sequence(source, window, cx);
+        let sequence = self.form.sources[source].sequences.last_mut().unwrap();
+        sequence.set_start(start, window, cx);
+        let id = sequence.name.entity_id();
+        self.load_editor_sequence(id, window, cx);
+    }
+
+    fn delete_editor_sequence(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_ref() else {
+            return;
+        };
+        let Target::Sequence { source, id: current } = editor.target else {
+            return;
+        };
+        let active = current == id;
+        let Some(index) = self.form.sources[source]
+            .sequences
+            .iter()
+            .position(|sequence| sequence.name.entity_id() == id)
+        else {
+            return;
+        };
+        self.form.remove_sequence(source, index);
+        let sequences = &self.form.sources[source].sequences;
+        if sequences.is_empty() {
+            self.show(Page::New, cx);
+        } else if active {
+            let next = sequences[index.min(sequences.len() - 1)].name.entity_id();
+            self.load_editor_sequence(next, window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn editor_sequences(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let editor = self.video_editor.as_ref()?;
+        let Target::Sequence { source, id: current } = editor.target else {
+            return None;
+        };
+        let draft = &self.form.sources[source];
+        let sequences = &draft.sequences;
+
+        let list = panel()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(heading("Sequences"))
+                    .child(
+                        button("video-editor-next", "+ Sequence")
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| this.add_editor_sequence(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(label("Output name")))
+                    .child(div().w(px(100.)).child(label("Start")))
+                    .child(div().w(px(100.)).child(label("End")))
+                    .child(div().w(px(140.))),
+            )
+            .children(sequences.iter().enumerate().map(|(index, sequence)| {
+                let id = sequence.name.entity_id();
+                let active = id == current;
+                let start = if active {
+                    editor.start
+                } else {
+                    sequence.start_time(cx).unwrap_or(0.)
+                };
+                let end = if active {
+                    editor.end
+                } else {
+                    sequence.end_time(cx).ok().flatten().unwrap_or(editor.duration)
+                };
+                div()
+                    .id(("editor-sequence", id))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(Input::new(&sequence.name).small())
+                            .when(read(&sequence.name, cx).trim().is_empty(), |el| {
+                                el.child(label(draft.output_name(index, cx)))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .child(label(model::sequence_time(start))),
+                    )
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .child(label(model::sequence_time(end))),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .gap_1()
+                            .child(
+                                edit_button("edit-editor-sequence", if active { "Editing" } else { "Edit" })
+                                    .selected(active)
+                                    .disabled(active)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_editor_sequence(id, window, cx)
+                                    })),
+                            )
+                            .child(
+                                button("delete-editor-sequence", "Delete")
+                                    .small()
+                                    .danger()
+                                    .outline()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.delete_editor_sequence(id, window, cx)
+                                    })),
+                            ),
+                    )
+            }));
+        Some(list)
+    }
+}

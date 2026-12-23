@@ -1,0 +1,85 @@
+# AnimeThemes Encoder
+
+A native Rust desktop application built with [GPUI Kit](https://gpui-kit.com/) for encoding videos to [AnimeThemes](https://animethemes.moe/) WebM standards.
+
+Based on the workflows in the [AnimeThemes Batch Encoder](https://github.com/AnimeThemes/animethemes-batch-encoder-ts).
+
+## Download and run
+
+Download the Windows x64 ZIP from the release page, extract the entire archive, then open `animethemes-encoder.exe`.
+
+Each application version ships one exact FFmpeg build, pinned in `ffmpeg.json`, so everyone on the same version encodes with the same FFmpeg and FFprobe. No separate FFmpeg installation or PATH configuration is required.
+
+## Workflow
+
+- Select one or more source videos, choose the video and audio streams from dropdowns, set sequence boundaries, and configure the output directory.
+- Generate batches of two-pass VP9 encodes using VBR, CBR and CQ, with multiple CRFs, bitrates, and video filters with editable filename suffixes.
+- Choose **Add as available**, **Add to queue**, or **Encode now**. Add more batches while a queue is running.
+- Import existing command files from the TypeScript batch encoder as available native jobs.
+- Configure independent sequence cards with VP9, Video filters, and Audio filters tabs, repeatable CRF and bitrate values, and editable filter graphs.
+- Edit pending or interrupted jobs, including imported TXT jobs, and export updated FFmpeg command pairs, with a separate TXT file per WebM output.
+- Suspend and resume individual FFmpeg encodes. Paused jobs retain their parallel slot.
+- Set the number of concurrent encodes, pause scheduling, reorder queued jobs, stop individual encodes, retry failures, and inspect progress or errors.
+- Save reusable settings as presets. The built-in preset has the original batch encoder's settings and is the default.
+- Check completed WebMs for AnimeThemes video, audio, metadata, file size, and loudness requirements.
+
+## Video editor and notifications
+
+Selecting a source video opens it in the video editor. Use the **Video editor** button of a source to open it again, or of a queued or imported encode while editing it. Open the video editor to play or pause the selected video and audio streams, seek through the source, and adjust preview volume. Edit the playback position, start, or end directly and press Enter or click elsewhere, or step each value by individual frames. Seeking keeps playback running when it was playing. The sequence list allows renaming, editing, adding, and deleting sequences for the current source. Switching to another sequence saves the current range. Sequence times are displayed as `MM:SS.mmm`, with exact frame boundaries retained internally.
+
+A single slider holds the start, position, and end. The **Pointer** button chooses whether the position can leave the selected area; when it is locked, seeking and playback stay between the start and end.
+
+The audio waveform shows the selected area by default and can be zoomed. Drag over it to select a part and apply **Fade in**, **Fade out**, or **Mute**, then drag the part or its edges, or enter its times, to adjust it. Outside each part the volume is unchanged. Scroll over the waveform to zoom and drag with the middle mouse button to move it. The effects are added to the sequence's audio filters when it is encoded or exported.
+
+The player applies these effects and the sequence's **Audio filters**. Use the **Audio** button to compare them with the original audio. Loudness normalization is only applied when encoding. Use **View** on a completed encode in the queue to watch the result, with its waveform, in the application.
+
+Notifications are individually opt-in for started, completed, and failed encodes. The sidebar also checks the latest GitHub release and installs its complete verified portable package, including FFmpeg and FFprobe. Release builds use the repository provided by GitHub Actions, with AnimeThemes/animethemes-encoder-rs as the local-build default.
+
+Each generated output receives its own `.txt` command file with the same filename stem as its WebM. These are created with the job and refreshed with measured audio normalization during encoding or export. **Clear TXT** in the queue removes directory paths and the encoding suffixes from the output and pass-log prefix in that file, preserving the encoding settings. The queued WebM filename and actual encoding paths stay intact. **Clear WebM** removes the same suffixes from the filename of a completed WebM. Editing a queued encode updates the suffixes in its filenames. Cleared commands use relative paths, so place the source video in the working directory when running them manually.
+
+## Development
+
+Install Rust and the native build tools needed by GPUI for your platform. For Windows development, install Visual Studio Build Tools with the C++ desktop workload. Linux builds also require the ALSA development library for audio playback.
+
+```powershell
+cargo run
+```
+
+Portable builds use the bundled `ffmpeg/bin` directory. To develop with the same FFmpeg, download it once into `.ffmpeg-cache`:
+
+```powershell
+./scripts/fetch-ffmpeg.ps1
+```
+
+Without it, the application uses FFmpeg and FFprobe from PATH. The sidebar shows a warning when the version differs from the pinned one.
+
+## Package for Windows
+
+From the project root:
+
+```powershell
+./scripts/package-windows.ps1
+```
+
+The script downloads the pinned Windows build from the [Gyan.dev releases](https://github.com/GyanD/codexffmpeg/releases), verifies it against the SHA-256 checksum in `ffmpeg.json`, and creates `dist/AnimeThemes-Encoder-windows-x64.zip` with the release executable and bundled tools. The FFmpeg license, build details, and source revision ship in the archive. To update FFmpeg, change the version, URL, and checksum in `ffmpeg.json` and release a new application version.
+
+## Project structure
+
+- `src/ui/` contains the GPUI views, form state, and AnimeThemes dark palette.
+- `src/model/` contains media information, encode combinations, presets, and preset persistence.
+- `src/encoder/` contains FFmpeg arguments, process management, the encoding pipeline, and validation.
+- `src/queue.rs` manages the job scheduler and cancellation.
+- `scripts/` contains release packaging.
+
+The AnimeThemes [web client's color tokens](https://github.com/AnimeThemes/animethemes-web/tree/main/src/theme/colors) are used for the native interface.
+The [official AnimeThemes SVG](https://github.com/AnimeThemes/animethemes-web/blob/main/public/img/logo.svg) is embedded in the UI, and a Windows icon is derived from the same artwork.
+
+## Tests
+
+```powershell
+cargo test
+cargo test queue_runs_new_jobs_and_stops_active_jobs -- --ignored
+cargo test running_ffmpeg_can_pause_resume_and_stop -- --ignored
+```
+
+The ignored integration test generates a temporary video and verifies the real FFmpeg queue and output. It can use a bundled build by setting `ANIMETHEMES_TEST_FFMPEG_DIR` to the directory containing FFmpeg and FFprobe.

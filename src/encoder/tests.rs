@@ -1,0 +1,443 @@
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+
+use super::arguments::args;
+use super::process::{NULL, run};
+use super::tools::command;
+use super::{Control, Event, Tools};
+use crate::model::{self, Preset};
+use crate::queue::{Queue, Status};
+
+pub(super) fn test_tools() -> Tools {
+    if let Some(dir) = std::env::var_os("ANIMETHEMES_TEST_FFMPEG_DIR") {
+        let bin = PathBuf::from(dir);
+        return Tools {
+            ffmpeg: bin.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)),
+            ffprobe: bin.join(format!("ffprobe{}", std::env::consts::EXE_SUFFIX)),
+        };
+    }
+    Tools::discover()
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let source_path = temp.path().join("source video.mkv");
+    let status = command(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1000:sample_rate=48000",
+            "-t",
+            "4",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&source_path)
+        .status()?;
+    ensure!(status.success(), "Failed to generate fixture");
+    let source = tools.source(source_path)?;
+    let times = super::frame_times(&tools, &source)?;
+    assert!(times.len() > 60);
+    assert!(times.windows(2).all(|frames| frames[0] < frames[1]));
+    let first_frame = super::frame(&tools, &source, times[0])?;
+    let next_frame = super::frame(&tools, &source, times[1])?;
+    assert_ne!(first_frame.as_bytes(0), next_frame.as_bytes(0));
+
+    let playback = super::Playback::start(tools.clone(), source.clone(), 1.0, 0.0, Default::default());
+    let mut frames = Vec::new();
+    while frames.len() < 3 {
+        match playback.events.recv_timeout(Duration::from_secs(10))? {
+            super::PlaybackEvent::Frame(time, image) => frames.push((time, image)),
+            super::PlaybackEvent::Warning(_) => {}
+            super::PlaybackEvent::Finished(result) => {
+                result?;
+                anyhow::bail!("Playback finished before rendering three frames.");
+            }
+        }
+    }
+    assert_eq!(frames[0].0, 1.0);
+    assert!(frames[2].0 > frames[0].0);
+    assert_ne!(frames[0].1.as_bytes(0), frames[2].1.as_bytes(0));
+    playback.set_volume(0.0);
+    drop(playback);
+    let preset = Preset {
+        limit_size: false,
+        threads: 2,
+        modes: vec![model::Mode::Vbr],
+        crfs: vec![18],
+        filters: vec![model::video_filters().remove(0)],
+        ..Preset::default()
+    };
+    let mut queue = Queue::new(tools.clone());
+    queue.add(
+        model::expand_sequence(&source, temp.path(), "interrupted", 0.0, 4.0, &preset)?,
+        true,
+    )?;
+    queue.paused = false;
+    queue.tick();
+    assert_eq!(queue.active(), 1);
+    let id = queue.jobs[0].id;
+    queue.add(
+        model::expand_sequence(&source, temp.path(), "completed", 0.0, 2.0, &preset)?,
+        true,
+    )?;
+    queue.stop(id);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while queue.active() > 0 || queue.count(Status::Queued) > 0 {
+        ensure!(Instant::now() < deadline, "Queue did not finish");
+        thread::sleep(Duration::from_millis(100));
+        queue.tick();
+    }
+    assert_eq!(queue.jobs[0].status, Status::Stopped);
+    assert!(!queue.jobs[0].encode.output.exists());
+    assert_eq!(queue.jobs[1].status, Status::Done, "{:?}", queue.jobs[1].error);
+    let media = tools.probe(&queue.jobs[1].encode.output)?;
+    assert_eq!(media.videos().next().unwrap().codec_name.as_deref(), Some("vp9"));
+    assert_eq!(media.audios().next().unwrap().codec_name.as_deref(), Some("opus"));
+    assert!((media.duration().unwrap() - 2.0).abs() < 0.2);
+    for entry in std::fs::read_dir(temp.path())? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        ensure!(!name.starts_with('.'), "{name} was left behind");
+    }
+
+    // The suffix can be removed from the finished file, but never over another.
+    let id = queue.jobs[1].id;
+    let clear = temp.path().join("completed.webm");
+    std::fs::write(&clear, "other")?;
+    assert!(queue.clear_output_name(id).is_err());
+    std::fs::remove_file(&clear)?;
+    assert_eq!(queue.clear_output_name(id)?, clear);
+    assert_eq!(queue.jobs[1].output(), clear);
+    assert!(clear.is_file() && !queue.jobs[1].encode.output.exists());
+    assert!(!queue.jobs[1].has_suffix());
+
+    let alternatives = Preset {
+        modes: vec![model::Mode::Cbr, model::Mode::Cq],
+        bitrates: vec![400],
+        max_bitrates: vec![600],
+        filters: vec![model::VideoFilter {
+            name: "160p".into(),
+            graph: "scale=-1:160".into(),
+        }],
+        audio_filter: "afade=d=0.2:curve=exp,volume=enable='between(t,0.2,0.4)':volume=0".into(),
+        ..preset.clone()
+    };
+    queue.parallel = 2;
+    queue.add(
+        model::expand_sequence(&source, temp.path(), "alternatives", 2.0, 4.0, &alternatives)?,
+        true,
+    )?;
+    let first_alternative = queue.jobs[2].id;
+    queue.clear_commands(first_alternative)?;
+    queue.tick();
+    assert_eq!(queue.active(), 2);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while queue.active() > 0 {
+        ensure!(Instant::now() < deadline, "Parallel queue did not finish");
+        thread::sleep(Duration::from_millis(100));
+        queue.tick();
+    }
+
+    for job in &queue.jobs[2..] {
+        assert_eq!(job.status, Status::Done, "{:?}", job.error);
+        let result = tools.probe(&job.encode.output)?;
+        assert_eq!(result.videos().next().unwrap().height, Some(160));
+        let command_file = job.encode.output.with_extension("txt");
+        assert!(command_file.is_file());
+        assert!(!job.encode.output.with_extension("webm.txt").exists());
+        assert_eq!(super::import_commands(&tools, &command_file)?.len(), 1);
+    }
+
+    let job = &queue.jobs[2];
+    let clean_path = job.encode.output.with_extension("txt");
+    let clean = std::fs::read_to_string(&clean_path)?;
+    for line in clean.lines() {
+        let arguments = super::import::tokenize(line)?;
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-i" && pair[1] == "source video.mkv")
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-passlogfile" && pair[1] == "alternatives")
+        );
+    }
+    assert!(clean.contains("measured_I="));
+    assert!(clean.lines().last().unwrap().ends_with("alternatives.webm"));
+    assert!(job.encode.output.is_file());
+
+    let completed_id = queue.jobs[3].id;
+    let completed_path = queue.jobs[3].encode.output.with_extension("txt");
+    let before = std::fs::read_to_string(&completed_path)?;
+    assert!(!before.contains(".pass"));
+    queue.clear_commands(completed_id)?;
+    let after = std::fs::read_to_string(&completed_path)?;
+    let audio_filter = |text: &str| -> Result<String> {
+        let args = super::import::tokenize(text.lines().last().unwrap())?;
+        Ok(args.windows(2).find(|pair| pair[0] == "-af").unwrap()[1].clone())
+    };
+    assert_eq!(audio_filter(&before)?, audio_filter(&after)?);
+    assert!(after.lines().last().unwrap().ends_with("alternatives.webm"));
+
+    // Importing a second-pass-only file must not destroy it when the output's
+    // ordinary sidecar name would match the imported filename.
+    let mut incomplete = queue.jobs[3].encode.clone();
+    incomplete.output = temp.path().join("single.webm");
+    incomplete.base_name = "single".into();
+    incomplete.clean_commands = false;
+    incomplete.command_file = Some(incomplete.output.with_extension("txt"));
+    let original = incomplete.command_file.as_ref().unwrap();
+    let second_pass = before.lines().last().unwrap();
+    std::fs::write(original, second_pass)?;
+    super::prepare_commands(&incomplete)?;
+    assert_eq!(std::fs::read_to_string(original)?, second_pass);
+    assert!(incomplete.output.with_extension("commands.txt").is_file());
+
+    let command_file = temp.path().join("updated commands.txt");
+    let edited: Vec<_> = queue.jobs[2..]
+        .iter()
+        .map(|job| {
+            let mut encode = job.encode.clone();
+            encode.clean_commands = false;
+            encode
+        })
+        .collect();
+    super::export_commands(&tools, &edited, &command_file)?;
+    let imported = super::import_commands(&tools, &command_file)?;
+    assert_eq!(imported.len(), edited.len());
+    for (actual, expected) in imported.iter().zip(&edited) {
+        assert_eq!(actual.mode, expected.mode);
+        assert_eq!(actual.crf, expected.crf);
+        assert_eq!(actual.bitrate, expected.bitrate);
+        assert_eq!(actual.filter.graph, expected.filter.graph);
+        assert_eq!(actual.audio_filter, expected.audio_filter);
+        assert!((actual.start - expected.start).abs() < 0.001);
+        assert!((actual.end - expected.end).abs() < 0.001);
+        assert_eq!(actual.source.video, expected.source.video);
+        assert_eq!(actual.source.audio, expected.source.audio);
+        assert_eq!(actual.command_file.as_ref(), Some(&command_file));
+        assert_eq!(actual.base_name, expected.base_name);
+    }
+
+    // -to counts from the start of the sequence when it follows the input.
+    let relative = temp.path().join("relative.txt");
+    std::fs::write(
+        &relative,
+        r#"ffmpeg -ss 1 -i "source video.mkv" -to 2 -c:v libvpx-vp9 -crf 18 -b:v 0 -pass 2 relative.webm
+ffmpeg -ss 1 -to 2 -i "source video.mkv" -c:v libvpx-vp9 -crf 18 -b:v 0 -pass 2 absolute.webm"#,
+    )?;
+    let ranges: Vec<_> = super::import_commands(&tools, &relative)?
+        .iter()
+        .map(|job| (job.start, job.end))
+        .collect();
+    assert_eq!(ranges, [(1.0, 3.0), (1.0, 2.0)]);
+
+    // Editing a job renames its generated TXT along with the output.
+    let mut edit_queue = Queue::new(tools.clone());
+    let job = |crf| {
+        let preset = Preset {
+            crfs: vec![crf],
+            ..preset.clone()
+        };
+        model::expand_sequence(&source, temp.path(), "renamed", 0.0, 2.0, &preset)
+    };
+    edit_queue.add(job(18)?, true)?;
+    let id = edit_queue.jobs[0].id;
+    let (_, previous) = edit_queue.begin_edit(id)?;
+    edit_queue.finish_edit(id, job(24)?, previous)?;
+    assert!(!temp.path().join("renamed-18.txt").exists());
+    let commands = std::fs::read_to_string(temp.path().join("renamed-24.txt"))?;
+    assert_eq!(commands.matches("-ss 00:00.000 -to 00:02.000 -i").count(), 2);
+
+    let mut imported_queue = Queue::new(tools);
+    imported_queue.add(imported, false)?;
+    let id = imported_queue.jobs[0].id;
+    let (mut edited, previous) = imported_queue.begin_edit(id)?;
+    edited.mode = model::Mode::Vbr;
+    edited.crf = 24;
+    edited.bitrate = 0;
+    edited.max_bitrate = 0;
+    edited.output = temp.path().join("edited.webm");
+    imported_queue.finish_edit(id, vec![edited], previous)?;
+    assert_eq!(imported_queue.jobs[0].id, id);
+    assert_eq!(imported_queue.jobs[0].encode.crf, 24);
+    assert_eq!(imported_queue.jobs[0].status, Status::Available);
+    assert_eq!(imported_queue.jobs[0].encode.command_file.as_ref(), Some(&command_file));
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn running_ffmpeg_can_pause_resume_and_stop() -> Result<()> {
+    let tools = test_tools();
+    let control = Arc::new(Control::default());
+    let worker_control = control.clone();
+    let (event_tx, event_rx) = mpsc::channel();
+    let (progress_tx, progress_rx) = mpsc::channel();
+
+    let worker = thread::spawn(move || {
+        run(
+            &tools,
+            args(&[
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=144x96:rate=24",
+                "-t",
+                "15",
+                "-an",
+                "-f",
+                "null",
+                NULL,
+            ]),
+            &worker_control,
+            Some((1, &event_tx)),
+            move |progress| {
+                let _ = progress_tx.send(progress.seconds);
+            },
+        )
+    });
+
+    let result = (|| {
+        let initial = progress_rx.recv_timeout(Duration::from_secs(12))?;
+        control.request_pause(true);
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(5))?,
+            Event::Paused(1, true)
+        ));
+
+        while progress_rx.try_recv().is_ok() {}
+        thread::sleep(Duration::from_millis(750));
+        assert!(
+            progress_rx.try_recv().is_err(),
+            "FFmpeg continued to encode while paused."
+        );
+        assert!(!worker.is_finished());
+
+        control.request_pause(false);
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(5))?,
+            Event::Paused(1, false)
+        ));
+        let resumed = progress_rx.recv_timeout(Duration::from_secs(5))?;
+        assert!(resumed > initial);
+
+        control.request_pause(true);
+        assert!(matches!(
+            event_rx.recv_timeout(Duration::from_secs(5))?,
+            Event::Paused(1, true)
+        ));
+        Ok::<_, anyhow::Error>(())
+    })();
+
+    control.cancel();
+    assert!(worker.join().expect("FFmpeg worker panicked").is_err());
+    result
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn audio_regions_change_only_their_part_of_the_output() -> Result<()> {
+    use model::{AudioEffect, AudioRegion};
+
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let region = |effect, start, end| AudioRegion { effect, start, end };
+    let regions = [
+        region(AudioEffect::FadeIn, 2.0, 2.5),
+        region(AudioEffect::FadeOut, 3.0, 3.5),
+        region(AudioEffect::Mute, 3.5, 4.0),
+        region(AudioEffect::FadeIn, 4.0, 4.5),
+        region(AudioEffect::FadeOut, 5.0, 6.0),
+    ];
+    let (start, end) = (2.0, 6.0);
+
+    // M2TS uses output seeking, so its filters run on a different clock.
+    for name in ["source.mkv", "source.m2ts"] {
+        let path = temp.path().join(name);
+        let status = command(&tools.ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=320x180:rate=24")
+            .args(["-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000"])
+            .args(["-t", "8", "-c:v", "libx264", "-g", "24"])
+            .args(["-pix_fmt", "yuv420p", "-ac", "2", "-c:a", "ac3"])
+            .arg(&path)
+            .status()?;
+        ensure!(status.success(), "Failed to generate fixture");
+        let source = tools.source(path)?;
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waveform = super::waveform(&tools, &source, &stopped)?.unwrap();
+        let full = waveform.peak(1.0, 7.0);
+        assert!(full > 0.05, "{name}: {full}");
+        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(super::waveform(&tools, &source, &stopped)?.is_none());
+
+        let origin = if source.seeks_output() { 0.0 } else { start };
+        let preset = Preset {
+            audio_filter: model::audio_region_filters(&regions, start, end, origin).join(","),
+            ..Preset::default()
+        };
+        let encode = model::expand_sequence(&source, temp.path(), "x", start, end, &preset)?.remove(0);
+        let output = temp.path().join("audio.wav");
+        let mut arguments = super::arguments::input_args(&encode);
+        arguments.extend(args(&["-map", "0:a:0", "-af"]));
+        arguments.push(super::pipeline::audio_chain(&encode).into());
+        arguments.push(output.as_os_str().to_owned());
+        let status = command(&tools.ffmpeg)
+            .args(["-y", "-loglevel", "error"])
+            .args(arguments)
+            .status()?;
+        ensure!(status.success(), "Failed to apply audio regions");
+
+        let samples = command(&tools.ffmpeg)
+            .args(["-loglevel", "error", "-i"])
+            .arg(&output)
+            .args(["-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"])
+            .output()?
+            .stdout
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs())
+            .collect::<Vec<_>>();
+        assert!((samples.len() as f64 / 96000.0 - 4.0).abs() < 0.05);
+        // Compare 10 ms peaks with the curve used by the preview and waveform.
+        for (index, window) in samples.chunks(960).enumerate().take(398) {
+            let time = start + index as f64 * 0.01;
+            let near_jump = regions.iter().any(|r| (time - r.end).abs() < 0.021);
+            if near_jump {
+                continue;
+            }
+            let peak = window.iter().copied().fold(0.0, f32::max) / full;
+            let expected = model::audio_gain(&regions, time + 0.005) as f32;
+            assert!(
+                (peak - expected).abs() < 0.16,
+                "{name} at {time:.2}: {peak} instead of {expected}"
+            );
+        }
+    }
+    Ok(())
+}

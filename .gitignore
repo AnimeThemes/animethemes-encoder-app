@@ -1,0 +1,5 @@
+/target/
+/dist/
+/.reference/
+/.reference-web/
+/.ffmpeg-cache/

@@ -1,0 +1,999 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+
+use super::*;
+
+mod sequences;
+mod timeline;
+mod waveform;
+
+use waveform::Selection;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timestamp {
+    Cursor,
+    Start,
+    End,
+}
+
+impl Timestamp {
+    const ALL: [Self; 3] = [Self::Cursor, Self::Start, Self::End];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Cursor => "Position",
+            Self::Start => "Start",
+            Self::End => "End",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WaveDrag {
+    Select,
+    /// Moves the pointer when there is nothing to edit.
+    Scrub,
+    /// Region index and whether its start is dragged.
+    Edge(usize, bool),
+    /// Region index and distance from its start.
+    Move(usize, f64),
+}
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Timestamp(Timestamp),
+    Wave {
+        kind: WaveDrag,
+        anchor: f64,
+        moved: bool,
+    },
+    /// Last horizontal position while panning the waveform with the middle button.
+    Pan(f32),
+}
+
+impl Drag {
+    fn button(self) -> MouseButton {
+        match self {
+            Self::Pan(_) => MouseButton::Middle,
+            _ => MouseButton::Left,
+        }
+    }
+}
+
+/// Stops the waveform decoder when the editor is closed.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Dragged times use the precision displayed in the timestamp fields.
+fn milliseconds(time: f64) -> f64 {
+    (time * 1000.).round() / 1000.
+}
+
+/// Whether a job's source can still be opened in the video editor.
+pub(super) fn available(source: &Source) -> bool {
+    source.media.duration().is_some() && source.path.is_file()
+}
+
+/// What the editor changes.
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Sequence {
+        source: usize,
+        id: EntityId,
+    },
+    /// The queue job open on the edit page.
+    Job,
+    /// A finished encode, which can only be watched.
+    Result,
+}
+
+pub(super) struct VideoEditor {
+    source: Source,
+    target: Target,
+    start: f64,
+    end: f64,
+    cursor: f64,
+    duration: f64,
+    times: Vec<f64>,
+    /// Keeps the pointer inside the selected area.
+    locked: bool,
+    /// Plays the audio with its effects and filters instead of the original.
+    filtered: bool,
+    drag: Option<Drag>,
+    waveform: Option<Arc<encoder::Waveform>>,
+    waveform_error: Option<String>,
+    _waveform_stop: StopOnDrop,
+    wave_view: Option<(f64, f64)>,
+    regions: Vec<model::AudioRegion>,
+    selection: Selection,
+    selection_fields: [Field; 2],
+    volume: Entity<SliderState>,
+    timestamps: [Field; 3],
+    dirty: [bool; 3],
+    edit_resume: [bool; 3],
+    _subscriptions: Vec<Subscription>,
+    playback: Option<encoder::Playback>,
+    resume_after_seek: bool,
+    picture: Option<Arc<RenderImage>>,
+    generation: u64,
+    loading: bool,
+    error: Option<String>,
+    input_error: Option<String>,
+}
+
+impl VideoEditor {
+    fn read_only(&self) -> bool {
+        self.target == Target::Result
+    }
+
+    fn playing(&self) -> bool {
+        self.playback.is_some() || self.resume_after_seek
+    }
+
+    fn time(&self, timestamp: Timestamp) -> f64 {
+        match timestamp {
+            Timestamp::Cursor => self.cursor,
+            Timestamp::Start => self.start,
+            Timestamp::End => self.end,
+        }
+    }
+
+    fn timestamp(&self, timestamp: Timestamp) -> &Field {
+        &self.timestamps[timestamp.index()]
+    }
+
+    fn sync_timestamp(&mut self, timestamp: Timestamp, window: &mut Window, cx: &mut App) {
+        let value = model::sequence_time(self.time(timestamp));
+        let field = self.timestamp(timestamp);
+        if read(field, cx) != value {
+            set(field, value, window, cx);
+        }
+        self.dirty[timestamp.index()] = false;
+        self.edit_resume[timestamp.index()] = false;
+    }
+
+    fn sync_range(&mut self, window: &mut Window, cx: &mut App) {
+        self.sync_timestamp(Timestamp::Start, window, cx);
+        self.sync_timestamp(Timestamp::End, window, cx);
+    }
+
+    /// Identifies this editor in background tasks.
+    fn id(&self) -> EntityId {
+        self.volume.entity_id()
+    }
+
+    /// Times the pointer can be moved to.
+    fn limits(&self) -> (f64, f64) {
+        if self.locked {
+            (self.start, self.end)
+        } else {
+            (0., self.duration)
+        }
+    }
+
+    fn position(&mut self, position: f64, force: bool, window: &mut Window, cx: &mut App) {
+        let previous = self.cursor;
+        self.cursor = position.clamp(0., self.duration);
+        // Playback must not undo panning away from the pointer.
+        self.follow_cursor(previous, force);
+        let editing = self.dirty[Timestamp::Cursor.index()]
+            || self.timestamp(Timestamp::Cursor).focus_handle(cx).is_focused(window);
+        if force || !editing {
+            self.sync_timestamp(Timestamp::Cursor, window, cx);
+        }
+    }
+
+    pub(super) fn release(mut self, cx: &mut App) {
+        self.playback.take();
+        if let Some(image) = self.picture.take() {
+            cx.drop_image(image, None);
+        }
+    }
+}
+
+impl EncoderApp {
+    pub(super) fn open_video_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.sources[index].sequences.is_empty() {
+            self.form.add_sequence(index, window, cx);
+        }
+        let draft = &self.form.sources[index];
+        let sequence = &draft.sequences[0];
+        let target = Target::Sequence {
+            source: index,
+            id: sequence.name.entity_id(),
+        };
+        let start = sequence.start_time(cx).unwrap_or(0.);
+        let end = sequence.end_time(cx).ok().flatten();
+        let regions = sequence.audio_regions.clone();
+        self.open_editor(target, draft.source.clone(), (start, end), regions, window, cx);
+    }
+
+    pub(super) fn open_job_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.edit else {
+            return;
+        };
+        self.open_editor(
+            Target::Job,
+            edit.original.source.clone(),
+            (edit.start, Some(edit.end)),
+            edit.audio_regions.clone(),
+            window,
+            cx,
+        );
+    }
+
+    /// Opens a finished encode for watching.
+    pub(super) fn open_result(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let tools = self.tools.clone();
+        let task = cx.background_executor().spawn(async move { tools.source(path) });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                // The user may have left the queue in the meantime.
+                if this.page != Page::Queue {
+                    return;
+                }
+                match result {
+                    Ok(source) => this.open_editor(Target::Result, source, (0., None), Vec::new(), window, cx),
+                    Err(error) => this.notify(format!("Could not open the encode: {error:#}"), true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_editor(&mut self, cx: &mut Context<Self>) {
+        let page = match self.video_editor.as_ref().map(|editor| editor.target) {
+            Some(Target::Job) => Page::Edit,
+            Some(Target::Result) => Page::Queue,
+            _ => Page::New,
+        };
+        self.show(page, cx);
+    }
+
+    /// Custom audio filters of the edited sequence or job.
+    fn editor_filters(&self, cx: &App) -> String {
+        match self.video_editor.as_ref().map(|editor| editor.target) {
+            Some(Target::Sequence { id, .. }) => self.form.sequence(id).settings.audio_filter(cx),
+            Some(Target::Job) => self
+                .edit
+                .as_ref()
+                .map(|edit| edit.settings.audio_filter(cx))
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    fn open_editor(
+        &mut self,
+        target: Target,
+        source: Source,
+        (start, end): (f64, Option<f64>),
+        regions: Vec<model::AudioRegion>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let duration = source.media.duration().unwrap_or(1.);
+        let start = start.clamp(0., duration);
+        let end = end.unwrap_or(duration).clamp(start, duration);
+        let volume = cx.new(|_| {
+            SliderState::new()
+                .min(0.)
+                .max(100.)
+                .step(1.)
+                .default_value(self.preview_volume * 100.)
+        });
+        let timestamps = [start, start, end].map(|time| field(&model::sequence_time(time), "", window, cx));
+        let selection_fields = [(); 2].map(|_| field("", "", window, cx));
+        let volume_subscription = cx.subscribe(&volume, |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(SliderValue::Single(value)) | SliderEvent::Release(SliderValue::Single(value)) =
+                event
+            {
+                this.preview_volume = *value / 100.;
+                if let Some(playback) = this.video_editor.as_ref().and_then(|editor| editor.playback.as_ref()) {
+                    playback.set_volume(this.preview_volume);
+                }
+                cx.notify();
+            }
+        });
+        let mut subscriptions = vec![volume_subscription];
+        for input in &selection_fields {
+            subscriptions.push(
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        if this.commit_selection(window, cx) {
+                            window.blur(cx);
+                        }
+                    }
+                    InputEvent::Blur => {
+                        this.commit_selection(window, cx);
+                    }
+                    _ => {}
+                }),
+            );
+        }
+        for timestamp in Timestamp::ALL {
+            subscriptions.push(cx.subscribe_in(
+                &timestamps[timestamp.index()],
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    let Some(editor) = this
+                        .video_editor
+                        .as_mut()
+                        .filter(|e| e.timestamp(timestamp).entity_id() == input.entity_id())
+                    else {
+                        return;
+                    };
+                    match event {
+                        InputEvent::Focus => editor.edit_resume[timestamp.index()] = editor.playing(),
+                        InputEvent::Change => {
+                            if !editor.dirty[timestamp.index()] {
+                                editor.edit_resume[timestamp.index()] |= editor.playing();
+                            }
+                            editor.dirty[timestamp.index()] = true;
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            if this.commit_timestamp(timestamp, window, cx) {
+                                window.blur(cx);
+                            }
+                        }
+                        InputEvent::Blur => {
+                            if editor.dirty[timestamp.index()] {
+                                this.commit_timestamp(timestamp, window, cx);
+                            } else {
+                                editor.sync_timestamp(timestamp, window, cx);
+                            }
+                        }
+                    }
+                },
+            ));
+        }
+        let waveform_stop = Arc::new(AtomicBool::new(false));
+        self.video_editor = Some(VideoEditor {
+            source: source.clone(),
+            target,
+            start,
+            end,
+            cursor: start,
+            duration,
+            times: Vec::new(),
+            locked: self.pointer_locked && target != Target::Result,
+            filtered: self.preview_filters && target != Target::Result,
+            drag: None,
+            waveform: None,
+            waveform_error: None,
+            _waveform_stop: StopOnDrop(waveform_stop.clone()),
+            wave_view: None,
+            regions,
+            selection: Selection::None,
+            selection_fields,
+            volume,
+            timestamps,
+            dirty: [false; 3],
+            edit_resume: [false; 3],
+            _subscriptions: subscriptions,
+            playback: None,
+            resume_after_seek: false,
+            picture: None,
+            generation: 0,
+            loading: true,
+            error: None,
+            input_error: None,
+        });
+        self.page = Page::VideoEditor;
+        self.notice = None;
+        self.preview_at(start, window, cx);
+        let editor_id = self.video_editor.as_ref().unwrap().id();
+        let tools = self.tools.clone();
+        let wave_source = source.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { encoder::waveform(&tools, &wave_source, &waveform_stop) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(editor) = this.video_editor.as_mut().filter(|editor| editor.id() == editor_id) {
+                    match result {
+                        Ok(waveform) => editor.waveform = waveform.map(Arc::new),
+                        Err(error) => editor.waveform_error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        let tools = self.tools.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { encoder::frame_times(&tools, &source) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(editor) = this.video_editor.as_mut().filter(|e| e.id() == editor_id) {
+                    match result {
+                        Ok(times) => editor.times = times,
+                        Err(e) => editor.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn preview_at(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        editor.playback.take();
+        editor.resume_after_seek = false;
+        editor.position(position, true, window, cx);
+        editor.generation += 1;
+        editor.loading = true;
+        let generation = editor.generation;
+        let editor_id = editor.id();
+        let source = editor.source.clone();
+        let time = editor
+            .times
+            .iter()
+            .rev()
+            .copied()
+            .find(|time| *time <= position + 0.0005)
+            .unwrap_or_else(|| {
+                position
+                    .min(source.media.duration().unwrap_or(position) - 0.001)
+                    .max(0.)
+            });
+        let tools = self.tools.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { encoder::frame(&tools, &source, time) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(editor) = this
+                    .video_editor
+                    .as_mut()
+                    .filter(|e| e.id() == editor_id && e.generation == generation)
+                {
+                    editor.loading = false;
+                    match result {
+                        Ok(image) => {
+                            if let Some(previous) = editor.picture.replace(image) {
+                                cx.drop_image(previous, None);
+                            }
+                            editor.error = None;
+                        }
+                        Err(e) => editor.error = Some(e.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        if editor.playing() {
+            editor.playback.take();
+            editor.resume_after_seek = false;
+            editor.generation += 1;
+            editor.loading = false;
+            cx.notify();
+            return;
+        }
+
+        let (_, end) = editor.limits();
+        let position = if editor.cursor >= end - 0.04 {
+            editor.start
+        } else {
+            editor.cursor
+        };
+        self.start_playback(position, window, cx);
+    }
+
+    fn seek_to(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        editor.input_error = None;
+        let (min, max) = editor.limits();
+        let position = position.clamp(min, max);
+        if editor.playing() && position < max {
+            self.start_playback(position, window, cx);
+        } else {
+            self.preview_at(position, window, cx);
+        }
+    }
+
+    fn start_playback(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let filters = self.editor_filters(cx);
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        editor.playback.take();
+        editor.resume_after_seek = false;
+        editor.position(position, true, window, cx);
+        let filters = if editor.filtered { filters } else { String::new() };
+        editor.playback = Some(encoder::Playback::start(
+            self.tools.clone(),
+            editor.source.clone(),
+            position,
+            self.preview_volume,
+            encoder::PreviewAudio {
+                regions: editor.preview_regions(),
+                filters,
+                origin: editor.source.filter_origin(editor.start),
+            },
+        ));
+        editor.generation += 1;
+        editor.loading = true;
+        editor.error = None;
+        let generation = editor.generation;
+        let editor_id = editor.id();
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                executor.timer(Duration::from_millis(16)).await;
+                let active = view
+                    .update_in(cx, |this, window, cx| {
+                        let Some(editor) = this
+                            .video_editor
+                            .as_mut()
+                            .filter(|editor| editor.id() == editor_id && editor.generation == generation)
+                        else {
+                            return false;
+                        };
+                        let Some(playback) = editor.playback.as_ref() else {
+                            return false;
+                        };
+                        let mut finished = false;
+                        let mut reached_end = false;
+                        let mut changed = false;
+                        let mut latest = None;
+                        while let Ok(event) = playback.events.try_recv() {
+                            changed = true;
+                            match event {
+                                encoder::PlaybackEvent::Frame(position, image) => latest = Some((position, image)),
+                                encoder::PlaybackEvent::Warning(message) => editor.error = Some(message),
+                                encoder::PlaybackEvent::Finished(result) => {
+                                    match result {
+                                        Ok(()) => reached_end = true,
+                                        Err(error) => editor.error = Some(error.to_string()),
+                                    }
+                                    finished = true;
+                                }
+                            }
+                        }
+                        if let Some((position, image)) = latest {
+                            editor.loading = false;
+                            editor.position(position, false, window, cx);
+                            if let Some(previous) = editor.picture.replace(image) {
+                                cx.drop_image(previous, Some(window));
+                            }
+                        }
+                        let (_, end) = editor.limits();
+                        if !finished && editor.locked && editor.cursor >= end {
+                            editor.playback.take();
+                            editor.position(end, false, window, cx);
+                            finished = true;
+                            changed = true;
+                        }
+                        if finished {
+                            editor.playback.take();
+                            editor.loading = false;
+                            if reached_end {
+                                editor.position(end, false, window, cx);
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        !finished
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn commit_timestamp(&mut self, timestamp: Timestamp, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return false;
+        };
+        let text = read(editor.timestamp(timestamp), cx);
+        let parsed = (|| -> Result<f64> {
+            let position = model::parse_time(&text)?;
+            ensure!(
+                position <= editor.duration + 0.0005,
+                "Timestamp exceeds video duration."
+            );
+            let position = position.min(editor.duration);
+            match timestamp {
+                Timestamp::Start => ensure!(position <= editor.end, "Start must be before end."),
+                Timestamp::End => ensure!(position >= editor.start, "End must be after start."),
+                Timestamp::Cursor => ensure!(
+                    !editor.locked || (editor.start - 0.0005..=editor.end + 0.0005).contains(&position),
+                    "The pointer is locked to the selected area."
+                ),
+            }
+            Ok(position)
+        })();
+        match parsed {
+            Ok(position) => {
+                // Keep the exact frame time if its millisecond display has not changed.
+                let position = if model::sequence_time(editor.time(timestamp)) == text.trim() {
+                    editor.time(timestamp)
+                } else {
+                    position
+                };
+                editor.resume_after_seek |= editor.edit_resume[timestamp.index()];
+                self.change_timestamp(timestamp, position, window, cx);
+                true
+            }
+            Err(error) => {
+                editor.input_error = Some(format!("{}: {error}", timestamp.title()));
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Applies the typed time and leaves the field when something else is
+    /// clicked, before the click itself is handled.
+    fn leave_timestamp(&mut self, timestamp: Timestamp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_ref() else {
+            return;
+        };
+        if !editor.timestamp(timestamp).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if editor.dirty[timestamp.index()] {
+            self.commit_timestamp(timestamp, window, cx);
+        }
+        window.blur(cx);
+    }
+
+    fn change_timestamp(&mut self, timestamp: Timestamp, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        match timestamp {
+            Timestamp::Start => editor.start = position.min(editor.end),
+            Timestamp::End => editor.end = position.max(editor.start),
+            Timestamp::Cursor => {}
+        }
+        if timestamp != Timestamp::Cursor {
+            editor.update_audio();
+            editor.sync_selection(window, cx);
+            editor.sync_timestamp(timestamp, window, cx);
+        }
+        let position = if timestamp == Timestamp::Cursor {
+            position
+        } else {
+            editor.time(timestamp)
+        };
+        self.seek_to(position, window, cx);
+    }
+
+    fn step_timestamp(&mut self, timestamp: Timestamp, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        let current = editor.time(timestamp);
+        let next = if forward {
+            editor.times.iter().copied().find(|t| *t > current + 0.0005)
+        } else {
+            editor.times.iter().rev().copied().find(|t| *t < current - 0.0005)
+        };
+        let Some(next) = next else { return };
+        self.change_timestamp(timestamp, next, window, cx);
+    }
+
+    fn mark_boundary(&mut self, start: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        let cursor = editor
+            .times
+            .iter()
+            .rev()
+            .copied()
+            .find(|t| *t <= editor.cursor + 0.0005)
+            .unwrap_or(editor.cursor);
+        if start {
+            editor.start = cursor.min(editor.end);
+        } else {
+            editor.end = cursor.max(editor.start);
+        }
+        editor.update_audio();
+        editor.sync_selection(window, cx);
+        editor.sync_timestamp(if start { Timestamp::Start } else { Timestamp::End }, window, cx);
+        editor.input_error = None;
+        // Filter times are relative to the start, so apply them again.
+        if start && editor.playing() {
+            let position = editor.cursor;
+            self.seek_to(position, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_preview_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview_filters = !self.preview_filters;
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        editor.filtered = self.preview_filters;
+        if editor.playing() {
+            let position = editor.cursor;
+            self.seek_to(position, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_pointer_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer_locked = !self.pointer_locked;
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        editor.locked = self.pointer_locked;
+        let cursor = editor.cursor;
+        let (min, max) = editor.limits();
+        if !(min..=max).contains(&cursor) {
+            self.seek_to(cursor.clamp(min, max), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_mut() else {
+            return;
+        };
+        match editor.drag.take() {
+            Some(Drag::Timestamp(timestamp)) => {
+                editor.update_audio();
+                editor.sync_selection(window, cx);
+                let position = editor.time(timestamp);
+                self.seek_to(position, window, cx);
+            }
+            Some(Drag::Wave {
+                kind: WaveDrag::Scrub, ..
+            }) => {
+                let position = editor.cursor;
+                self.seek_to(position, window, cx);
+            }
+            // A click without dragging moves the pointer.
+            Some(Drag::Wave {
+                kind,
+                anchor,
+                moved: false,
+            }) => {
+                if matches!(kind, WaveDrag::Select) {
+                    editor.selection = Selection::None;
+                    editor.sync_selection(window, cx);
+                }
+                self.seek_to(milliseconds(anchor), window, cx);
+            }
+            Some(Drag::Wave { .. } | Drag::Pan(_)) => cx.notify(),
+            None => {}
+        }
+    }
+
+    pub(super) fn video_editor_view(&self, cx: &mut Context<Self>) -> Div {
+        let e = self.video_editor.as_ref().unwrap();
+        let editable = !e.read_only();
+        let timestamp_controls = |timestamp: Timestamp, cx: &mut Context<Self>| {
+            let title = timestamp.title();
+            div()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .gap_1()
+                .child(
+                    button(format!("{title}-previous"), "◀")
+                        .small()
+                        .disabled(e.times.is_empty())
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.step_timestamp(timestamp, false, window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(106.))
+                        .flex_shrink_0()
+                        .on_mouse_down_out(
+                            cx.listener(move |this, _, window, cx| this.leave_timestamp(timestamp, window, cx)),
+                        )
+                        .child(Input::new(e.timestamp(timestamp)).small().aria_label(title)),
+                )
+                .child(
+                    button(format!("{title}-next"), "▶")
+                        .small()
+                        .disabled(e.times.is_empty())
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.step_timestamp(timestamp, true, window, cx)),
+                        ),
+                )
+        };
+        let control = |timestamp: Timestamp, cx: &mut Context<Self>| {
+            let title = timestamp.title();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(label(title))
+                        .when(timestamp != Timestamp::Cursor, |el| {
+                            let start = timestamp == Timestamp::Start;
+                            el.child(
+                                button(format!("set-{title}"), if start { "Set start" } else { "Set end" })
+                                    .xsmall()
+                                    .on_click(
+                                        cx.listener(move |this, _, window, cx| this.mark_boundary(start, window, cx)),
+                                    ),
+                            )
+                        }),
+                )
+                .child(timestamp_controls(timestamp, cx))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(heading(filename(&e.source.path)))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(380.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(0x111111))
+                    .when_some(e.picture.clone(), |el, image| {
+                        el.child(img(image).w_full().h_full().object_fit(ObjectFit::Contain))
+                    })
+                    .when(e.picture.is_none(), |el| {
+                        el.child(label(if e.loading {
+                            "Loading preview…"
+                        } else {
+                            "Preview unavailable"
+                        }))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        button("play-pause", if e.playing() { "Pause" } else { "Play" })
+                            .primary()
+                            .w(px(64.))
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_playback(window, cx))),
+                    )
+                    .when(editable, |el| {
+                        el.child(
+                            button(
+                                "pointer-lock",
+                                if e.locked {
+                                    "Pointer: selected area"
+                                } else {
+                                    "Pointer: whole video"
+                                },
+                            )
+                            .icon(if e.locked {
+                                gpui_kit::assets::IconName::Lock
+                            } else {
+                                gpui_kit::assets::IconName::LockOpen
+                            })
+                            .toggled(e.locked)
+                            .tooltip(if e.locked {
+                                "Allow the pointer outside the selected area"
+                            } else {
+                                "Keep the pointer inside the selected area"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_pointer_lock(window, cx))),
+                        )
+                        .child(
+                            button(
+                                "preview-filters",
+                                if e.filtered {
+                                    "Audio: filtered"
+                                } else {
+                                    "Audio: original"
+                                },
+                            )
+                            .toggled(e.filtered)
+                            .tooltip(if e.filtered {
+                                "Listen to the original audio"
+                            } else {
+                                "Listen with the audio effects and filters"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview_filters(window, cx))),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(label("Volume"))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_shrink_0()
+                            .child(Slider::new(&e.volume).accessibility_label("Volume")),
+                    )
+                    .child(
+                        div()
+                            .w(px(38.))
+                            .flex_shrink_0()
+                            .child(label(format!("{:.0}%", self.preview_volume * 100.))),
+                    ),
+            )
+            .child(
+                div().flex().flex_col().child(self.timeline_view(cx)).child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .child(label(model::sequence_time(0.)))
+                        .child(label(model::sequence_time(e.duration))),
+                ),
+            )
+            .child(div().flex().gap_3().map(|el| {
+                if editable {
+                    el.justify_between()
+                        .child(control(Timestamp::Start, cx))
+                        .child(control(Timestamp::Cursor, cx))
+                        .child(control(Timestamp::End, cx))
+                } else {
+                    el.justify_center().child(control(Timestamp::Cursor, cx))
+                }
+            }))
+            .when_some(e.error.clone(), |el, error| el.child(label(error)))
+            .when_some(e.input_error.clone(), |el, error| {
+                el.child(div().text_color(rgb(RED)).text_sm().child(error))
+            })
+            .child(self.waveform_view(cx))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("video-editor-cancel", if editable { "Cancel" } else { "Back to queue" })
+                            .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
+                    )
+                    .when(editable, |el| {
+                        el.child(button("video-editor-save", "Apply").primary().on_click(cx.listener(
+                            |this, _, window, cx| {
+                                if this.save_editor(window, cx) {
+                                    this.close_editor(cx);
+                                }
+                            },
+                        )))
+                    }),
+            )
+            .when_some(self.editor_sequences(cx), |el, sequences| el.child(sequences))
+    }
+}

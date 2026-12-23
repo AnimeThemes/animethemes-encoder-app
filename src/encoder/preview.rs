@@ -1,0 +1,78 @@
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use gpui_kit::RenderImage;
+use image::Frame;
+
+use super::Tools;
+use super::tools::command;
+use crate::model::Source;
+
+pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
+    let output = command(&tools.ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            &source.video.to_string(),
+            "-show_entries",
+            "packet=pts_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&source.path)
+        .output()?;
+    ensure!(output.status.success(), "Could not read video timestamps.");
+    let start = source
+        .media
+        .format
+        .start_time
+        .as_deref()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.);
+    let mut times = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
+        .map(|pts| (pts - start).max(0.))
+        .filter(|pts| pts.is_finite())
+        .collect::<Vec<_>>();
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 0.000001);
+    ensure!(!times.is_empty(), "No video timestamps found.");
+    Ok(times)
+}
+
+pub fn frame(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImage>> {
+    let output = command(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{:.6}", (time - 0.000001).max(0.)),
+            "-i",
+        ])
+        .arg(&source.path)
+        .args([
+            "-map",
+            &format!("0:{}", source.video),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=960:540:force_original_aspect_ratio=decrease",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(output.status.success(), "Could not decode preview frame.");
+    let mut pixels = image::load_from_memory(&output.stdout)
+        .context("No preview frame available.")?
+        .to_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Ok(Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(pixels)])))
+}
