@@ -96,17 +96,18 @@ impl EncoderApp {
 
     fn number_repeater(&self, list: NumberList, target: SettingsTarget, cx: &mut Context<Self>) -> Div {
         let fields = list.fields(self.settings(target));
+        let readonly = self.settings_readonly(target);
         let values = fields.iter().enumerate().map(|(index, value)| {
             div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().w(px(70.)).child(Input::new(value).small()))
+                .child(div().w(px(70.)).child(Input::new(value).small().disabled(readonly)))
                 .child(
                     button(format!("{}-remove-{index}", list.key()), "×")
                         .small()
                         .ghost()
-                        .disabled(fields.len() <= 1)
+                        .disabled(readonly || fields.len() <= 1)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             list.fields_mut(this.settings_mut(target)).remove(index);
                             cx.notify();
@@ -123,6 +124,7 @@ impl EncoderApp {
                     button(format!("{}-add", list.key()), "+")
                         .small()
                         .ghost()
+                        .disabled(readonly)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let value = field(list.default(), "", window, cx);
                             list.fields_mut(this.settings_mut(target)).push(value);
@@ -134,6 +136,7 @@ impl EncoderApp {
 
     pub(super) fn rate_panel(&self, target: SettingsTarget, cx: &mut Context<Self>) -> Div {
         let settings = self.settings(target);
+        let readonly = self.settings_readonly(target);
         let has_crf = settings.modes.iter().any(|m| *m != Mode::Cbr);
         let has_bitrate = settings.modes.iter().any(|m| *m != Mode::Vbr);
         let has_max = settings.modes.contains(&Mode::Cbr);
@@ -147,6 +150,7 @@ impl EncoderApp {
 
                 button(("mode", index), title)
                     .selected(selected)
+                    .disabled(readonly)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let modes = &mut this.settings_mut(target).modes;
                         if modes.contains(&mode) {
@@ -189,11 +193,12 @@ impl EncoderApp {
             .child(
                 div()
                     .w(px(180.0))
-                    .child(control("Threads per encode", &settings.threads)),
+                    .child(control_with_disabled("Threads per encode", &settings.threads, readonly)),
             )
             .child(
                 button("limit-size", limit_label)
                     .selected(settings.limit)
+                    .disabled(readonly)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let settings = this.settings_mut(target);
                         settings.limit = !settings.limit;
@@ -204,6 +209,7 @@ impl EncoderApp {
 
     fn filter_panel(&self, target: SettingsTarget, video: bool, cx: &mut Context<Self>) -> Div {
         let settings = self.settings(target);
+        let readonly = self.settings_readonly(target);
         let fields = if video {
             settings.filters.iter().map(|row| &row.value).collect::<Vec<_>>()
         } else {
@@ -244,14 +250,19 @@ impl EncoderApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(filter)))
+                    .child(div().flex_1().min_w_0().child(Input::new(filter).disabled(readonly)))
                     .when(video, |el| {
-                        el.child(div().w(px(180.)).child(Input::new(&settings.filters[index].suffix)))
+                        el.child(
+                            div()
+                                .w(px(180.))
+                                .child(Input::new(&settings.filters[index].suffix).disabled(readonly)),
+                        )
                     })
                     .child(
                         button(("filter-remove", index), "×")
                             .small()
                             .ghost()
+                            .disabled(readonly)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let settings = this.settings_mut(target);
                                 if video {
@@ -271,6 +282,7 @@ impl EncoderApp {
                     .children(presets.into_iter().enumerate().map(|(index, preset)| {
                         button(("filter-preset", index), format!("+ {}", preset.name))
                             .small()
+                            .disabled(readonly)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if video {
                                     let row = VideoFilterField::new(Some(preset.clone()), window, cx);
@@ -285,6 +297,7 @@ impl EncoderApp {
                     .child(
                         button("filter-add", "+")
                             .small()
+                            .disabled(readonly)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if video {
                                     let row = VideoFilterField::new(None, window, cx);

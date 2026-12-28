@@ -50,7 +50,7 @@ impl EncoderApp {
         let mut errors = Vec::new();
         let mut added = 0;
         let mut selected = None;
-        let preset = self.form.defaults.preset(cx).unwrap_or_default();
+        let preset = self.presets.default_preset();
         for (path, result) in results {
             match result {
                 Ok(source) => {
@@ -178,22 +178,20 @@ impl EncoderApp {
         }
     }
 
-    pub(super) fn save_preset(&mut self, target: SettingsTarget, cx: &mut Context<Self>) {
+    pub(super) fn save_preset(&mut self, target: SettingsTarget, window: &mut Window, cx: &mut Context<Self>) {
         let result = (|| {
+            ensure!(!self.settings_readonly(target), "Built-in presets are read-only.");
             let preset = self.settings(target).preset(cx)?;
             ensure!(!preset.name.is_empty(), "Enter a preset name.");
-            ensure!(
-                preset.name != Preset::default().name,
-                "Choose a name different from the built-in preset."
-            );
             let mut presets = self.presets.clone();
-            if let Some(existing) = presets.iter_mut().find(|p| p.name == preset.name) {
+            if let Some(existing) = presets.presets.iter_mut().find(|p| p.name == preset.name) {
                 *existing = preset;
             } else {
-                presets.push(preset);
+                presets.presets.push(preset);
             }
-            model::save_presets(&presets)?;
+            presets.save()?;
             self.presets = presets;
+            self.refresh_default_preset_selector(window, cx);
             Ok(())
         })();
         match result {
@@ -202,12 +200,16 @@ impl EncoderApp {
         }
     }
 
-    pub(super) fn delete_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn delete_preset(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut presets = self.presets.clone();
-        presets.retain(|p| p.name != name);
-        match model::save_presets(&presets) {
+        presets.presets.retain(|p| p.name != name);
+        if presets.default_name.as_deref() == Some(name) {
+            presets.default_name = None;
+        }
+        match presets.save() {
             Ok(()) => {
                 self.presets = presets;
+                self.refresh_default_preset_selector(window, cx);
                 self.notify("Preset removed.", false, cx);
             }
             Err(error) => self.notify(format!("{error:#}"), true, cx),

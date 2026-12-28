@@ -205,7 +205,8 @@ impl VideoEditor {
 impl EncoderApp {
     pub(super) fn open_video_editor(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.form.sources[index].sequences.is_empty() {
-            self.form.add_sequence(index, window, cx);
+            self.form
+                .add_sequence(index, &self.presets.default_preset(), window, cx);
         }
         let draft = &self.form.sources[index];
         let sequence = &draft.sequences[0];

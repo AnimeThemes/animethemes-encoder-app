@@ -75,6 +75,7 @@ pub struct EncoderApp {
     filter: Filter,
     form: Form,
     preset_editor: SettingsForm,
+    preset_readonly: bool,
     edit: Option<EditForm>,
     video_editor: Option<video_editor::VideoEditor>,
     preview_volume: f32,
@@ -85,7 +86,9 @@ pub struct EncoderApp {
     version: String,
     update: Option<crate::updater::Update>,
     updating: bool,
-    presets: Vec<Preset>,
+    presets: model::PresetLibrary,
+    default_preset_selector: presets_view::PresetSelector,
+    _default_preset_subscription: Subscription,
     notice: Option<(String, bool)>,
     selected_job: Option<u64>,
     analyzing: bool,
@@ -98,10 +101,15 @@ pub struct EncoderApp {
 impl EncoderApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tools = Tools::discover();
-        let (presets, notice) = match model::load_presets() {
+        let (presets, notice) = match model::PresetLibrary::load() {
             Ok(presets) => (presets, None),
-            Err(error) => (Vec::new(), Some((format!("Could not load presets: {error:#}"), true))),
+            Err(error) => (
+                model::PresetLibrary::default(),
+                Some((format!("Could not load presets: {error:#}"), true)),
+            ),
         };
+        let (default_preset_selector, default_preset_subscription) =
+            Self::default_preset_selector(&presets, window, cx);
         let queue = Queue::new(tools.clone());
         let version_tools = tools.clone();
         let version_task = cx.background_executor().spawn(async move { version_tools.version() });
@@ -135,6 +143,7 @@ impl EncoderApp {
             filter: Filter::All,
             form: Form::new(window, cx),
             preset_editor: SettingsForm::new(&Preset::default(), window, cx),
+            preset_readonly: true,
             edit: None,
             video_editor: None,
             preview_volume: 0.7,
@@ -146,6 +155,8 @@ impl EncoderApp {
             update: None,
             updating: false,
             presets,
+            default_preset_selector,
+            _default_preset_subscription: default_preset_subscription,
             notice,
             selected_job: None,
             analyzing: false,
@@ -183,6 +194,10 @@ impl EncoderApp {
             SettingsTarget::Preset => &self.preset_editor,
             SettingsTarget::Edit => &self.edit.as_ref().expect("Edit page requires a job").settings,
         }
+    }
+
+    fn settings_readonly(&self, target: SettingsTarget) -> bool {
+        target == SettingsTarget::Preset && self.preset_readonly
     }
 
     fn settings_mut(&mut self, target: SettingsTarget) -> &mut SettingsForm {

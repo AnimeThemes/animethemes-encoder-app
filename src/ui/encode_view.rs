@@ -126,7 +126,8 @@ impl EncoderApp {
                     Button::new(("sequence-add", index))
                         .icon(gpui_kit::component::IconName::Plus)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.form.add_sequence(index, window, cx);
+                            this.form
+                                .add_sequence(index, &this.presets.default_preset(), window, cx);
                             cx.notify();
                         })),
                 ),

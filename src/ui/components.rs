@@ -42,6 +42,10 @@ fn blur_outside(el: Div, field: &Field) -> Div {
 }
 
 pub(super) fn control(title: &str, field: &Field) -> Div {
+    control_with_disabled(title, field, false)
+}
+
+pub(super) fn control_with_disabled(title: &str, field: &Field, disabled: bool) -> Div {
     blur_outside(div(), field)
         .flex()
         .flex_col()
@@ -49,7 +53,7 @@ pub(super) fn control(title: &str, field: &Field) -> Div {
         .flex_1()
         .min_w_0()
         .child(label(title.to_owned()))
-        .child(Input::new(field))
+        .child(Input::new(field).disabled(disabled))
 }
 
 pub(super) fn icon(name: &'static str, color: u32) -> Svg {

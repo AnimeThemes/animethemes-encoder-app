@@ -83,7 +83,8 @@ impl EncoderApp {
             return;
         };
         let start = if editor.end < editor.duration { editor.end } else { 0. };
-        self.form.add_sequence(source, window, cx);
+        self.form
+            .add_sequence(source, &self.presets.default_preset(), window, cx);
         let sequence = self.form.sources[source].sequences.last_mut().unwrap();
         sequence.set_start(start, window, cx);
         let id = sequence.name.entity_id();

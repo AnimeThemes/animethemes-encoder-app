@@ -283,7 +283,6 @@ impl SourceDraft {
 pub(super) struct Form {
     pub sources: Vec<SourceDraft>,
     pub directory: Field,
-    pub defaults: SettingsForm,
 }
 
 impl Form {
@@ -291,7 +290,6 @@ impl Form {
         Self {
             sources: Vec::new(),
             directory: field("", "Output directory", window, cx),
-            defaults: SettingsForm::new(&Preset::default(), window, cx),
         }
     }
 
@@ -323,16 +321,15 @@ impl Form {
         });
     }
 
-    pub fn add_sequence(&mut self, source: usize, window: &mut Window, cx: &mut Context<EncoderApp>) {
+    pub fn add_sequence(&mut self, source: usize, default: &Preset, window: &mut Window, cx: &mut Context<EncoderApp>) {
         let preset = self.sources[source]
             .sequences
             .last()
-            .and_then(|sequence| sequence.settings.preset(cx).ok())
-            .unwrap_or_default();
+            .and_then(|sequence| sequence.settings.preset(cx).ok());
 
         self.sources[source]
             .sequences
-            .push(SequenceDraft::new(&preset, window, cx));
+            .push(SequenceDraft::new(preset.as_ref().unwrap_or(default), window, cx));
     }
 
     pub fn remove_source(&mut self, source: usize) {

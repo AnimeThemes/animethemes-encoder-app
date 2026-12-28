@@ -67,11 +67,57 @@ pub struct Preset {
     pub audio_filter: String,
 }
 
-/// The settings of the original batch encoder, the only built-in preset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuiltinPreset {
+    #[default]
+    Standard,
+    Seasonal,
+    Bd,
+}
+
+impl BuiltinPreset {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Seasonal, Self::Bd];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Seasonal => "Seasonal",
+            Self::Bd => "BD",
+        }
+    }
+
+    pub fn settings(self) -> Preset {
+        let filter_names: &[&str] = match self {
+            Self::Standard => return Preset::default(),
+            Self::Seasonal => &["nuked-720p", "720p"],
+            Self::Bd => &["nuked", "Original"],
+        };
+        let available = video_filters();
+        let filters = filter_names
+            .iter()
+            .map(|name| {
+                available
+                    .iter()
+                    .find(|filter| filter.name == *name)
+                    .expect("Built-in filter exists")
+                    .clone()
+            })
+            .collect();
+        Preset {
+            name: self.name().into(),
+            modes: vec![Mode::Vbr],
+            crfs: vec![15],
+            threads: 4,
+            filters,
+            ..Preset::default()
+        }
+    }
+}
+
 impl Default for Preset {
     fn default() -> Self {
         Self {
-            name: "AnimeThemes • Batch".into(),
+            name: BuiltinPreset::Standard.name().into(),
             modes: vec![Mode::Vbr, Mode::Cbr, Mode::Cq],
             crfs: vec![12, 15, 18, 21, 24],
             bitrates: vec![5600],
@@ -132,6 +178,29 @@ impl Preset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_presets_have_the_requested_variants() -> Result<()> {
+        let [standard, seasonal, bd] = BuiltinPreset::ALL.map(BuiltinPreset::settings);
+        assert_eq!(standard.name, "Standard");
+        assert_eq!(standard.crfs, [12, 15, 18, 21, 24]);
+        assert_eq!(standard.modes, [Mode::Vbr, Mode::Cbr, Mode::Cq]);
+        for (preset, name, suffixes) in [
+            (seasonal, "Seasonal", ["nuked-720p", "720p"]),
+            (bd, "BD", ["nuked", ""]),
+        ] {
+            preset.validate()?;
+            assert_eq!(preset.name, name);
+            assert_eq!(preset.crfs, [15]);
+            assert_eq!(preset.threads, 4);
+            assert_eq!(preset.modes, [Mode::Vbr]);
+            assert_eq!(
+                preset.filters.iter().map(VideoFilter::suffix).collect::<Vec<_>>(),
+                suffixes
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn downscale_and_suffix_match_batch_encoder() {

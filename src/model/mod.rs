@@ -13,6 +13,6 @@ pub use audio_region::{
 pub use encode::{Encode, expand_sequence, validate_name};
 pub use filter_chain::split_filters;
 pub use media::{Media, Source};
-pub use preset::{Mode, Preset, VideoFilter, video_filters};
-pub use storage::{load_presets, save_presets};
+pub use preset::{BuiltinPreset, Mode, Preset, VideoFilter, video_filters};
+pub use storage::PresetLibrary;
 pub use time::{command_time, parse_time, sequence_time, time_label};

@@ -20,7 +20,7 @@ Each application version ships one exact FFmpeg build, pinned in `ffmpeg.json`, 
 - Edit pending or interrupted jobs, including imported TXT jobs, and export updated FFmpeg command pairs, with a separate TXT file per WebM output.
 - Suspend and resume individual FFmpeg encodes. Paused jobs retain their parallel slot.
 - Set the number of concurrent encodes, pause scheduling, reorder queued jobs, stop individual encodes, retry failures, and inspect progress or errors.
-- Save reusable settings as presets. The built-in preset has the original batch encoder's settings and is the default.
+- Use **New preset** to create reusable settings. Choose a **Default preset** for new videos and reuse it across sessions. The read-only built-in presets are **Standard** (original batch settings), **Seasonal** (VBR CRF 15, nuked 720p and 720p), and **BD** (VBR CRF 15, nuked and original). All use four threads.
 - Check completed WebMs for AnimeThemes video, audio, metadata, file size, and loudness requirements.
 
 ## Video editor and notifications
