@@ -130,6 +130,18 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     assert_eq!(queue.jobs[1].output(), clear);
     assert!(clear.is_file() && !queue.jobs[1].encode.output.exists());
     assert!(!queue.jobs[1].has_suffix());
+    let original_txt = queue.jobs[1].encode.output.with_extension("txt");
+    let before = std::fs::read_to_string(&original_txt)?;
+    let cleared = queue.clear_commands(id)?;
+    assert_eq!(cleared, temp.path().join("completed.txt"));
+    assert!(!original_txt.exists());
+    let after = std::fs::read_to_string(&cleared)?;
+    let audio_filter = |text: &str| -> Result<String> {
+        let args = super::import::tokenize(text.lines().last().unwrap())?;
+        Ok(args.windows(2).find(|pair| pair[0] == "-af").unwrap()[1].clone())
+    };
+    assert_eq!(audio_filter(&before)?, audio_filter(&after)?);
+    assert_eq!(queue.clear_commands(id)?, cleared);
 
     let alternatives = Preset {
         modes: vec![model::Mode::Cbr, model::Mode::Cq],
@@ -148,7 +160,10 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
         true,
     )?;
     let first_alternative = queue.jobs[2].id;
-    queue.clear_commands(first_alternative)?;
+    let former_path = queue.jobs[2].encode.output.with_extension("txt");
+    let clean_path = queue.clear_commands(first_alternative)?;
+    assert_eq!(clean_path, temp.path().join("alternatives.txt"));
+    assert!(!former_path.exists());
     queue.tick();
     assert_eq!(queue.active(), 2);
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -162,15 +177,15 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
         assert_eq!(job.status, Status::Done, "{:?}", job.error);
         let result = tools.probe(&job.encode.output)?;
         assert_eq!(result.videos().next().unwrap().height, Some(160));
-        let command_file = job.encode.output.with_extension("txt");
+        let command_file = super::output_command_path(&job.encode);
         assert!(command_file.is_file());
         assert!(!job.encode.output.with_extension("webm.txt").exists());
         assert_eq!(super::import_commands(&tools, &command_file)?.len(), 1);
     }
 
     let job = &queue.jobs[2];
-    let clean_path = job.encode.output.with_extension("txt");
     let clean = std::fs::read_to_string(&clean_path)?;
+    assert!(!former_path.exists());
     for line in clean.lines() {
         let arguments = super::import::tokenize(line)?;
         assert!(
@@ -192,14 +207,9 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let completed_path = queue.jobs[3].encode.output.with_extension("txt");
     let before = std::fs::read_to_string(&completed_path)?;
     assert!(!before.contains(".pass"));
-    queue.clear_commands(completed_id)?;
-    let after = std::fs::read_to_string(&completed_path)?;
-    let audio_filter = |text: &str| -> Result<String> {
-        let args = super::import::tokenize(text.lines().last().unwrap())?;
-        Ok(args.windows(2).find(|pair| pair[0] == "-af").unwrap()[1].clone())
-    };
-    assert_eq!(audio_filter(&before)?, audio_filter(&after)?);
-    assert!(after.lines().last().unwrap().ends_with("alternatives.webm"));
+    assert!(queue.clear_commands(completed_id).is_err());
+    assert_eq!(std::fs::read_to_string(&completed_path)?, before);
+    assert_eq!(std::fs::read_to_string(&clean_path)?, clean);
 
     // Importing a second-pass-only file must not destroy it when the output's
     // ordinary sidecar name would match the imported filename.
@@ -207,6 +217,7 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     incomplete.output = temp.path().join("single.webm");
     incomplete.base_name = "single".into();
     incomplete.clean_commands = false;
+    incomplete.renamed_commands = None;
     incomplete.command_file = Some(incomplete.output.with_extension("txt"));
     let original = incomplete.command_file.as_ref().unwrap();
     let second_pass = before.lines().last().unwrap();

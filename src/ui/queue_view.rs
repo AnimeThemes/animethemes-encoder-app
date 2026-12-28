@@ -389,7 +389,7 @@ impl EncoderApp {
                     .small()
                     .disabled(self.exporting || status == Status::Editing)
                     .on_click(cx.listener(move |this, _, _, cx| match this.queue.clear_commands(id) {
-                        Ok(()) => this.notify("Command file cleared.", false, cx),
+                        Ok(path) => this.notify(format!("Command file saved as {}.", filename(&path)), false, cx),
                         Err(error) => this.notify(format!("{error:#}"), true, cx),
                     })),
             );

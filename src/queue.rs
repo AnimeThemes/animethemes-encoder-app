@@ -127,6 +127,7 @@ impl Queue {
             .collect();
 
         for encode in &encodes {
+            self.check_renamed_commands(encode, None)?;
             ensure!(
                 !encode.output.exists() || (!queued && encode.command_file.is_some()),
                 "A file already exists at {}.",
@@ -184,7 +185,7 @@ impl Queue {
         Ok(())
     }
 
-    pub fn clear_commands(&mut self, id: u64) -> Result<()> {
+    pub fn clear_commands(&mut self, id: u64) -> Result<PathBuf> {
         let index = self
             .jobs
             .iter()
@@ -198,9 +199,37 @@ impl Queue {
                 .any(|job| job.status.active() && output_key(&job.encode.output) == key),
             "Wait for this encode to stop before clearing its TXT."
         );
+        let encode = &self.jobs[index].encode;
+        let destination = encode.output.with_file_name(format!("{}.txt", encode.base_name));
+        let destination_key = output_key(&destination);
+        let source_key = output_key(&encoder::output_command_path(encode));
+        ensure!(
+            !self.jobs.iter().filter(|job| job.id != id).any(|job| {
+                let key = output_key(&encoder::output_command_path(&job.encode));
+                key == destination_key || key == source_key
+            }),
+            "Another encode uses one of these command files."
+        );
         let job = &mut self.jobs[index];
-        encoder::clear_output_commands(&job.encode)?;
+        let path = encoder::clear_output_commands(&job.encode)?;
         job.encode.clean_commands = true;
+        job.encode.renamed_commands = Some(path.clone());
+        Ok(path)
+    }
+
+    fn check_renamed_commands(&self, encode: &Encode, edit: Option<u64>) -> Result<()> {
+        let destination = encoder::output_command_path(encode);
+        let key = output_key(&destination);
+        ensure!(
+            !self.jobs.iter().filter(|job| Some(job.id) != edit).any(|job| {
+                job.encode
+                    .renamed_commands
+                    .as_ref()
+                    .is_some_and(|path| output_key(path) == key)
+            }),
+            "Another encode uses {}.",
+            destination.display()
+        );
         Ok(())
     }
 
@@ -344,6 +373,7 @@ impl Queue {
             .map(|j| output_key(&j.encode.output))
             .collect();
         for encode in &encodes {
+            self.check_renamed_commands(encode, Some(id))?;
             ensure!(
                 !encode.output.exists() || (previous != Status::Queued && encode.command_file.is_some()),
                 "A file already exists at {}.",
@@ -396,7 +426,7 @@ impl Queue {
         if old.command_file.is_some() || old.output.exists() {
             return;
         }
-        let commands = old.output.with_extension("txt");
+        let commands = encoder::output_command_path(old);
         let key = output_key(&commands);
         let used = self
             .jobs
@@ -406,7 +436,7 @@ impl Queue {
             .map(|(_, job)| &job.encode)
             .chain(encodes)
             .any(|encode| {
-                output_key(&encode.output.with_extension("txt")) == key
+                output_key(&encoder::output_command_path(encode)) == key
                     || encode.command_file.as_ref().is_some_and(|file| output_key(file) == key)
             });
         if !used {

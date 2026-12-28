@@ -44,6 +44,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 pub fn output_command_path(job: &Encode) -> PathBuf {
+    if let Some(path) = &job.renamed_commands {
+        return path.clone();
+    }
     let destination = job.output.with_extension("txt");
     // Preserve an imported batch or incomplete command file if its filename
     // happens to match an output. Every generated sidecar still has both passes.
@@ -116,15 +119,22 @@ fn command_paths(job: &Encode) -> Result<(Encode, PathBuf)> {
     Ok((encode, passlog))
 }
 
-pub fn clear_output_commands(job: &Encode) -> Result<()> {
-    let mut destination = output_command_path(job);
-    if !destination.is_file() {
+pub fn clear_output_commands(job: &Encode) -> Result<PathBuf> {
+    let mut source = output_command_path(job);
+    if !source.is_file() && job.renamed_commands.is_none() {
         let legacy = job.output.with_extension("webm.txt");
         if legacy.is_file() {
-            destination = legacy;
+            source = legacy;
         }
     }
-    let contents = std::fs::read_to_string(&destination).context("Could not read the command file.")?;
+    let destination = job.output.with_file_name(format!("{}.txt", job.base_name));
+    let rename = !same_path(&source, &destination);
+    anyhow::ensure!(
+        !rename || !destination.exists(),
+        "A file already exists at {}.",
+        destination.display()
+    );
+    let contents = std::fs::read_to_string(&source).context("Could not read the command file.")?;
     let mut file = tempfile::NamedTempFile::new_in(destination.parent().context("Missing command file directory.")?)?;
     let mut passes = [false; 2];
     for line in contents.lines() {
@@ -176,9 +186,23 @@ pub fn clear_output_commands(job: &Encode) -> Result<()> {
         )?;
     }
     anyhow::ensure!(passes == [true, true], "Expected both passes in the command file.");
-    file.persist(&destination)
-        .context("Could not save the cleared command file.")?;
-    Ok(())
+    if rename {
+        file.persist_noclobber(&destination)
+            .with_context(|| format!("Could not rename the command file to {}.", destination.display()))?;
+        if let Err(error) = std::fs::remove_file(&source) {
+            std::fs::remove_file(&destination).with_context(|| {
+                format!(
+                    "Could not remove the original command file ({error}) or roll back {}.",
+                    destination.display()
+                )
+            })?;
+            return Err(error).context("Could not remove the original command file.");
+        }
+    } else {
+        file.persist(&source)
+            .context("Could not save the cleared command file.")?;
+    }
+    Ok(destination)
 }
 
 pub fn export_outputs(tools: &Tools, jobs: &[Encode]) -> Result<()> {

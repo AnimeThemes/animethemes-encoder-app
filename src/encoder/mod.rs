@@ -19,7 +19,9 @@ mod tests;
 pub use control::Control;
 #[cfg(test)]
 pub use export::export_commands;
-pub use export::{clear_output_commands, export_outputs, prepare_commands, write_initial_commands};
+pub use export::{
+    clear_output_commands, export_outputs, output_command_path, prepare_commands, write_initial_commands,
+};
 pub use import::import_commands;
 pub use pipeline::launch;
 pub use process::{Event, Progress};

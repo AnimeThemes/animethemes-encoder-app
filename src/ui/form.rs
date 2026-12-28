@@ -454,6 +454,9 @@ impl EditForm {
 
         if encodes.len() == 1 {
             encodes[0].output = self.original.renamed_output(&encodes[0]);
+            if encodes[0].base_name == self.original.base_name {
+                encodes[0].renamed_commands = self.original.renamed_commands.clone();
+            }
         }
         for encode in &mut encodes {
             encode.command_file = self.original.command_file.clone();

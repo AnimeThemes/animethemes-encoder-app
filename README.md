@@ -35,7 +35,7 @@ The player applies these effects and the sequence's **Audio filters**. Use the *
 
 Notifications are individually opt-in for started, completed, and failed encodes. The sidebar also checks the latest GitHub release and installs its complete verified portable package, including FFmpeg and FFprobe. Release builds use the repository provided by GitHub Actions, with AnimeThemes/animethemes-encoder-app as the local-build default.
 
-Each generated output receives its own `.txt` command file with the same filename stem as its WebM. These are created with the job and refreshed with measured audio normalization during encoding or export. **Clear TXT** in the queue removes directory paths and the encoding suffixes from the output and pass-log prefix in that file, preserving the encoding settings. The queued WebM filename and actual encoding paths stay intact. **Clear WebM** removes the same suffixes from the filename of a completed WebM. Editing a queued encode updates the suffixes in its filenames. Cleared commands use relative paths, so place the source video in the working directory when running them manually.
+Each generated output receives its own `.txt` command file with the same filename stem as its WebM. These are created with the job and refreshed with measured audio normalization during encoding or export. **Clear TXT** renames the file to the base output name and removes directory paths and encoding suffixes from its commands. **Clear WebM** removes the same suffixes from the filename of a completed WebM. If the destination already exists, the files are left intact. Cleared commands use relative paths, so place the source video in the working directory when running them manually.
 
 ## Development
 

@@ -294,6 +294,7 @@ fn parse_job(tools: &Tools, directory: &Path, arguments: &[String]) -> Result<En
         base_name,
         clean_commands,
         command_file: None,
+        renamed_commands: None,
         start,
         end,
         mode,
