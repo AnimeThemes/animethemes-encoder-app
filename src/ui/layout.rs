@@ -1,32 +1,92 @@
+use gpui_kit::assets::IconName;
+
 use super::*;
 
 impl EncoderApp {
-    fn nav(&self, page: Page, title: &str, symbol: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn nav(
+        &self,
+        page: Page,
+        title: &'static str,
+        symbol: &'static str,
+        glyph: IconName,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let selected = self.page == page || (page == Page::Queue && self.page == Page::Edit);
-        div()
-            .id(title.to_owned())
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(px(13.0))
-            .bg(rgb(if selected { ACCENT_DARK } else { SIDEBAR }))
-            .text_color(rgb(if selected { ACCENT } else { MUTED }))
-            .hover(|style| style.bg(rgb(BORDER)))
-            .child(icon(symbol, if selected { ACCENT } else { MUTED }))
-            .child(div().flex_1().child(title.to_owned()))
-            .when(page == Page::Queue, |el| {
-                el.child(div().text_xs().child(self.queue.active().to_string()))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
+        if self.sidebar_collapsed {
+            return div().child(
+                Button::new(title)
+                    .icon(glyph)
+                    .tooltip(title)
+                    .accessibility_label(title)
+                    .ghost()
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx))),
+            );
+        }
+        div().child(
+            div()
+                .id(title.to_owned())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(13.0))
+                .bg(rgb(if selected { ACCENT_DARK } else { SIDEBAR }))
+                .text_color(rgb(if selected { ACCENT } else { MUTED }))
+                .hover(|style| style.bg(rgb(BORDER)))
+                .child(icon(symbol, if selected { ACCENT } else { MUTED }))
+                .child(div().flex_1().child(title.to_owned()))
+                .when(page == Page::Queue, |el| {
+                    el.child(div().text_xs().child(self.queue.active().to_string()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx))),
+        )
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let collapsed = self.sidebar_collapsed;
+        let toggle_label = if collapsed {
+            "Expand sidebar"
+        } else {
+            "Collapse sidebar"
+        };
+        let toggle = Button::new("toggle-sidebar")
+            .icon(if collapsed {
+                IconName::PanelLeftOpen
+            } else {
+                IconName::PanelLeftClose
+            })
+            .ghost()
+            .small()
+            .tooltip(toggle_label)
+            .accessibility_label(toggle_label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sidebar_collapsed = !this.sidebar_collapsed;
+                cx.notify();
+            }));
+        let update_label = if self.updating {
+            "Updating…"
+        } else {
+            "Check for updates"
+        };
+        let update_check = Button::new("check-update")
+            .small()
+            .ghost()
+            .disabled(self.updating)
+            .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx)));
+        let update_check = if collapsed {
+            update_check
+                .icon(IconName::RefreshCw)
+                .tooltip(update_label)
+                .accessibility_label(update_label)
+        } else {
+            update_check.label(update_label)
+        };
         div()
-            .w(px(210.0))
+            .w(px(if collapsed { 58. } else { 210. }))
             .flex_shrink_0()
             .h_full()
             .bg(rgb(SIDEBAR))
@@ -34,16 +94,19 @@ impl EncoderApp {
             .border_color(rgb(BORDER))
             .flex()
             .flex_col()
-            .p_4()
-            .gap_5()
+            .py_4()
+            .px(px(if collapsed { 8. } else { 16. }))
+            .gap(if collapsed { px(12.) } else { px(20.) })
+            .when(collapsed, |el| el.items_center())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
+                    .when(collapsed, |el| el.flex_col())
                     .child(
                         div()
-                            .w(px(47.0))
+                            .w(px(if collapsed { 34. } else { 42. }))
                             .h(px(38.0))
                             .flex()
                             .items_center()
@@ -51,54 +114,58 @@ impl EncoderApp {
                             .child(
                                 svg()
                                     .path(crate::assets::LOGO)
-                                    .w(px(43.0))
+                                    .w(px(if collapsed { 31. } else { 40. }))
                                     .h(px(24.0))
                                     .text_color(rgb(ACCENT)),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("AnimeThemes"))
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("Encoder")),
-                    ),
+                    .when(!collapsed, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("AnimeThemes"))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child("Encoder")),
+                        )
+                    })
+                    .child(toggle),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(self.nav(Page::Queue, "Queue", "list-video", cx))
-                    .child(self.nav(Page::New, "New", "plus", cx))
-                    .child(self.nav(Page::Presets, "Presets", "sliders-horizontal", cx))
-                    .child(self.nav(Page::Validate, "Validation", "shield-check", cx))
-                    .child(self.nav(Page::Notifications, "Notifications", "bell", cx)),
+                    .child(self.nav(Page::Queue, "Queue", "list-video", IconName::ListVideo, cx))
+                    .child(self.nav(Page::New, "New", "plus", IconName::Plus, cx))
+                    .child(self.nav(
+                        Page::Presets,
+                        "Presets",
+                        "sliders-horizontal",
+                        IconName::SlidersHorizontal,
+                        cx,
+                    ))
+                    .child(self.nav(Page::Validate, "Validation", "shield-check", IconName::ShieldCheck, cx))
+                    .child(self.nav(Page::Notifications, "Notifications", "bell", IconName::Bell, cx)),
             )
             .child(div().flex_1())
-            .child(
-                button(
-                    "check-update",
-                    if self.updating {
-                        "Updating…"
-                    } else {
-                        "Check for updates"
-                    },
-                )
-                .small()
-                .ghost()
-                .disabled(self.updating)
-                .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
-            )
+            .child(update_check)
             .when_some(self.update.clone(), |el, update| {
-                el.child(
-                    button("install-update", format!("Update & restart ({})", update.version))
-                        .primary()
-                        .small()
-                        .disabled(self.updating || self.ffmpeg_downloading)
-                        .on_click(cx.listener(move |this, _, _, cx| this.install_update(update.clone(), cx))),
-                )
+                let title = format!("Update & restart ({})", update.version);
+                let install = Button::new("install-update")
+                    .primary()
+                    .small()
+                    .disabled(self.updating || self.ffmpeg_downloading)
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(update.clone(), cx)));
+                el.child(if collapsed {
+                    install
+                        .icon(IconName::Download)
+                        .tooltip(title.clone())
+                        .accessibility_label(title)
+                } else {
+                    install.label(title)
+                })
             })
             .child(self.ffmpeg_sidebar(cx))
     }
@@ -146,6 +213,9 @@ impl EncoderApp {
 
 impl Render for EncoderApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Page::VideoEditor && self.player_fullscreen() {
+            return self.fullscreen_video_view(cx);
+        }
         let page = match self.page {
             Page::Queue => self.queue_view(cx),
             Page::New => self.new_view(cx),

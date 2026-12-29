@@ -8,6 +8,25 @@ use super::Tools;
 use super::tools::command;
 use crate::model::Source;
 
+#[derive(Clone)]
+pub struct PreviewFrame {
+    pub image: Arc<RenderImage>,
+    pub paired: bool,
+}
+
+/// Decode both sides of a comparison from the same input frames. The sides
+/// share a raster so the player can reveal either half without seeking.
+pub(super) fn preview_graph(effects: &str, fit: &str, compare: bool) -> String {
+    if compare && !effects.is_empty() {
+        format!(
+            "split[compare_original][compare_effects];[compare_original]{fit}[compare_left];\
+                 [compare_effects]{effects},{fit}[compare_right];[compare_left][compare_right]hstack=shortest=1"
+        )
+    } else {
+        super::pipeline::join_filter(effects, fit)
+    }
+}
+
 pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
     let output = command(&tools.ffprobe)
         .args([
@@ -42,15 +61,29 @@ pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
     Ok(times)
 }
 
-pub fn frame(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImage>> {
-    decode_frame(tools, source, time, "960:540", false)
+pub fn frame(tools: &Tools, source: &Source, time: f64, effects: &str, compare: bool) -> Result<PreviewFrame> {
+    let paired = compare && !effects.is_empty();
+    let fit = if paired {
+        "scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    } else {
+        "scale=960:540:force_original_aspect_ratio=decrease"
+    };
+    let graph = preview_graph(effects, fit, paired);
+    let image = decode_frame(tools, source, time, &graph, false)?;
+    Ok(PreviewFrame { image, paired })
 }
 
 pub fn thumbnail(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImage>> {
-    decode_frame(tools, source, time, "176:99", true)
+    decode_frame(
+        tools,
+        source,
+        time,
+        "scale=176:99:force_original_aspect_ratio=decrease",
+        true,
+    )
 }
 
-fn decode_frame(tools: &Tools, source: &Source, time: f64, size: &str, thumbnail: bool) -> Result<Arc<RenderImage>> {
+fn decode_frame(tools: &Tools, source: &Source, time: f64, graph: &str, thumbnail: bool) -> Result<Arc<RenderImage>> {
     let mut process = command(&tools.ffmpeg);
     if thumbnail {
         process.args(["-threads", "2", "-filter_threads", "1"]);
@@ -71,7 +104,7 @@ fn decode_frame(tools: &Tools, source: &Source, time: f64, size: &str, thumbnail
             "-frames:v",
             "1",
             "-vf",
-            &format!("scale={size}:force_original_aspect_ratio=decrease"),
+            graph,
             "-f",
             "image2pipe",
             "-vcodec",

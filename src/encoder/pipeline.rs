@@ -24,7 +24,7 @@ pub(super) fn audio_chain(encode: &Encode) -> String {
     filters.join(",")
 }
 
-pub(super) fn join_filter(base: &str, filter: &str) -> String {
+pub(crate) fn join_filter(base: &str, filter: &str) -> String {
     if base.is_empty() {
         filter.to_owned()
     } else {

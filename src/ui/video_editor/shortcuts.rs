@@ -8,6 +8,8 @@ enum PlayerAction {
     Seek(f64),
     Volume(f32),
     Frame(bool),
+    Fullscreen,
+    ExitFullscreen,
 }
 
 const SHORTCUTS: &[(&[&str], &str, &str, PlayerAction)] = &[
@@ -18,6 +20,8 @@ const SHORTCUTS: &[(&[&str], &str, &str, PlayerAction)] = &[
     (&["down"], "↓", "Volume down 5%", PlayerAction::Volume(-5.)),
     (&[",", "comma"], ",", "Previous frame", PlayerAction::Frame(false)),
     (&[".", "period"], ".", "Next frame", PlayerAction::Frame(true)),
+    (&["f"], "F", "Toggle full screen", PlayerAction::Fullscreen),
+    (&["escape"], "Esc", "Exit full screen", PlayerAction::ExitFullscreen),
 ];
 
 impl EncoderApp {
@@ -48,6 +52,13 @@ impl EncoderApp {
         let Some(editor) = self.video_editor.as_ref() else {
             return;
         };
+        if matches!(action, PlayerAction::ExitFullscreen) {
+            if editor.player.fullscreen && !event.is_held {
+                cx.stop_propagation();
+                self.toggle_player_fullscreen(window, cx);
+            }
+            return;
+        }
         let focused = |field: &Field| field.focus_handle(cx).is_focused(window);
         let editing_name = match editor.target {
             Target::Sequence { source, .. } => self.form.sources[source]
@@ -58,7 +69,12 @@ impl EncoderApp {
         };
         if editor.drag.is_some()
             || editing_name
-            || editor.timestamps.iter().chain(&editor.selection_fields).any(focused)
+            || editor
+                .timestamps
+                .iter()
+                .chain(&editor.selection_fields)
+                .chain(&editor.video_selection_fields)
+                .any(focused)
         {
             return;
         }
@@ -86,6 +102,8 @@ impl EncoderApp {
                     self.preview_at(next, window, cx);
                 }
             }
+            PlayerAction::Fullscreen => self.toggle_player_fullscreen(window, cx),
+            PlayerAction::ExitFullscreen => {}
         }
     }
 

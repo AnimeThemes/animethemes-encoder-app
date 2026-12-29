@@ -96,12 +96,8 @@ impl EncoderApp {
             Timestamp::Start => editor.start = time.min(editor.end),
             Timestamp::End => editor.end = time.max(editor.start),
             Timestamp::Cursor => {
-                if editor.playback.take().is_some() {
-                    editor.resume_after_seek = true;
-                    editor.generation += 1;
-                }
-                let (min, max) = editor.limits();
-                editor.cursor = time.clamp(min, max);
+                self.scrub_preview(time, window, cx);
+                return;
             }
         }
         editor.sync_timestamp(timestamp, window, cx);

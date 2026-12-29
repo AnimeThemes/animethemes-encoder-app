@@ -108,7 +108,7 @@ impl SettingsForm {
             .join(",")
     }
 
-    pub fn preset(&self, cx: &App) -> Result<Preset> {
+    pub fn video_filters(&self, cx: &App) -> Vec<VideoFilter> {
         let mut filters = Vec::<VideoFilter>::new();
         let builtins = model::video_filters();
         for (index, row) in self.filters.iter().enumerate() {
@@ -143,6 +143,10 @@ impl SettingsForm {
         if filters.is_empty() {
             filters.push(builtins[0].clone());
         }
+        filters
+    }
+
+    pub fn preset(&self, cx: &App) -> Result<Preset> {
         let preset = Preset {
             name: read(&self.preset_name, cx).trim().to_owned(),
             modes: self.modes.clone(),
@@ -153,7 +157,7 @@ impl SettingsForm {
                 .trim()
                 .parse()
                 .context("Invalid thread count.")?,
-            filters,
+            filters: self.video_filters(cx),
             audio_filter: self.audio_filter(cx),
             limit_size: self.limit,
         };
@@ -176,6 +180,7 @@ pub(super) struct SequenceDraft {
     start_frame: Option<f64>,
     end_frame: Option<f64>,
     pub audio_regions: Vec<model::AudioRegion>,
+    pub video_regions: Vec<model::VideoRegion>,
     pub settings: SettingsForm,
 }
 
@@ -215,6 +220,7 @@ impl SequenceDraft {
             start_frame: None,
             end_frame: None,
             audio_regions: Vec::new(),
+            video_regions: Vec::new(),
             settings: SettingsForm::new(preset, window, cx),
         }
     }
@@ -368,10 +374,17 @@ impl Form {
                     .preset(cx)
                     .with_context(|| format!("Sequence {name}"))?;
                 add_regions(&mut preset, &draft.source, &sequence.audio_regions, start, end);
-                encodes.extend(
-                    model::expand_sequence(&draft.source, &output_dir, &name, start, end, &preset)
-                        .with_context(|| format!("Sequence {name}"))?,
-                );
+                let sequence_encodes = model::expand_sequence(
+                    &draft.source,
+                    &output_dir,
+                    &name,
+                    start,
+                    end,
+                    &preset,
+                    &sequence.video_regions,
+                )
+                .with_context(|| format!("Sequence {name}"))?;
+                encodes.extend(sequence_encodes);
             }
         }
 
@@ -407,6 +420,7 @@ pub(super) struct EditForm {
     pub start: f64,
     pub end: f64,
     pub audio_regions: Vec<model::AudioRegion>,
+    pub video_regions: Vec<model::VideoRegion>,
     pub name: Field,
     pub settings: SettingsForm,
 }
@@ -429,6 +443,7 @@ impl EditForm {
             start,
             end,
             audio_regions,
+            video_regions: original.video_regions.clone(),
             original,
         }
     }
@@ -446,8 +461,15 @@ impl EditForm {
             self.start,
             self.end,
         );
-        let mut encodes =
-            model::expand_sequence(&self.original.source, directory, name, self.start, self.end, &preset)?;
+        let mut encodes = model::expand_sequence(
+            &self.original.source,
+            directory,
+            name,
+            self.start,
+            self.end,
+            &preset,
+            &self.video_regions,
+        )?;
 
         if encodes.len() == 1 {
             encodes[0].output = self.original.renamed_output(&encodes[0]);

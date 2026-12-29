@@ -35,7 +35,7 @@ impl VideoEditor {
         ((end - MIN_VIEW).max(0.), end.max(0.001))
     }
 
-    fn selected_range(&self) -> Option<(f64, f64)> {
+    pub(super) fn selected_range(&self) -> Option<(f64, f64)> {
         match self.selection {
             Selection::None => None,
             Selection::Range(start, end) => {
@@ -174,7 +174,7 @@ impl EncoderApp {
                 true
             }
             Err(error) => {
-                editor.input_error = Some(format!("Audio selection: {error}"));
+                editor.input_error = Some(format!("Selection: {error}"));
                 cx.notify();
                 false
             }
@@ -547,11 +547,12 @@ impl EncoderApp {
                             }
                             let delta = event.delta.pixel_delta(px(20.));
                             let (x, y) = (f32::from(delta.x), f32::from(delta.y));
-                            // Trackpads can also scroll sideways.
-                            let (amount, zoom) = if x.abs() > y.abs() {
+                            let (amount, zoom) = if event.modifiers.control {
+                                (-y, Some(scale.time(f32::from(event.position.x))))
+                            } else if x.abs() > y.abs() {
                                 (-x, None)
                             } else {
-                                (-y, Some(scale.time(f32::from(event.position.x))))
+                                return;
                             };
                             if amount != 0. {
                                 view.update(cx, |this, cx| this.scroll_wave(scale.span(amount), zoom, cx));
@@ -663,7 +664,7 @@ impl EncoderApp {
                     .child(label(model::sequence_time(view_end))),
             )
             .when(!editable, |el| {
-                el.child(label("Scroll to zoom, drag with the middle button to move."))
+                el.child(label("Ctrl + scroll to zoom. Middle-drag to pan."))
             })
             .when(editable, |el| {
                 el.child(
@@ -673,9 +674,24 @@ impl EncoderApp {
                         .items_center()
                         .gap_2()
                         .child(label("Selection"))
-                        .child(selection_field(0, "Audio selection start", cx))
+                        .child(selection_field(0, "Selection start", cx))
                         .child(label("–"))
-                        .child(selection_field(1, "Audio selection end", cx))
+                        .child(selection_field(1, "Selection end", cx))
+                        .child(
+                            button("selection-clear", "Clear")
+                                .small()
+                                .ghost()
+                                .disabled(!has_selection || selected.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| this.remove_region(window, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(label("Audio"))
                         .children(AudioEffect::ALL.into_iter().map(|effect| {
                             button(("audio-effect", effect as usize), effect.label())
                                 .small()
@@ -684,19 +700,15 @@ impl EncoderApp {
                                 .on_click(cx.listener(move |this, _, window, cx| this.apply_effect(effect, window, cx)))
                         }))
                         .child(
-                            button(
-                                "audio-effect-remove",
-                                if selected.is_some() { "Remove" } else { "Clear" },
-                            )
-                            .small()
-                            .ghost()
-                            .disabled(!has_selection)
-                            .on_click(cx.listener(|this, _, window, cx| this.remove_region(window, cx))),
+                            button("audio-effect-remove", "Remove")
+                                .small()
+                                .ghost()
+                                .disabled(selected.is_none())
+                                .on_click(cx.listener(|this, _, window, cx| this.remove_region(window, cx))),
                         ),
                 )
                 .child(label(
-                    "Drag over the waveform to select a part, then choose an effect. \
-                 Scroll to zoom, drag with the middle button to move.",
+                    "Drag to select a range. Ctrl + scroll to zoom. Middle-drag to pan.",
                 ))
             })
             .when(!filters.is_empty(), |el| {

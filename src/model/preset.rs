@@ -36,22 +36,24 @@ impl VideoFilter {
     }
 }
 
+pub(super) const STANDARD_VIDEO_FILTERS: [(&str, &str); 7] = [
+    ("Original", ""),
+    ("720p", "scale=-1:720"),
+    ("nuked-720p", "scale=-1:720,hqdn3d=0:0:3:3,gradfun,unsharp"),
+    ("nuked", "hqdn3d=0:0:3:3,gradfun,unsharp"),
+    ("lightdenoise", "hqdn3d=0:0:3:3"),
+    ("heavydenoise", "hqdn3d=1.5:1.5:6:6"),
+    ("unsharp", "unsharp"),
+];
+
 pub fn video_filters() -> Vec<VideoFilter> {
-    [
-        ("Original", ""),
-        ("720p", "scale=-1:720"),
-        ("nuked-720p", "scale=-1:720,hqdn3d=0:0:3:3,gradfun,unsharp"),
-        ("nuked", "hqdn3d=0:0:3:3,gradfun,unsharp"),
-        ("lightdenoise", "hqdn3d=0:0:3:3"),
-        ("heavydenoise", "hqdn3d=1.5:1.5:6:6"),
-        ("unsharp", "unsharp"),
-    ]
-    .into_iter()
-    .map(|(name, graph)| VideoFilter {
-        name: name.into(),
-        graph: graph.into(),
-    })
-    .collect()
+    STANDARD_VIDEO_FILTERS
+        .into_iter()
+        .map(|(name, graph)| VideoFilter {
+            name: name.into(),
+            graph: graph.into(),
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

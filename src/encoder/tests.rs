@@ -59,9 +59,9 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let times = super::frame_times(&tools, &source)?;
     assert!(times.len() > 60);
     assert!(times.windows(2).all(|frames| frames[0] < frames[1]));
-    let first_frame = super::frame(&tools, &source, times[0])?;
-    let next_frame = super::frame(&tools, &source, times[1])?;
-    assert_ne!(first_frame.as_bytes(0), next_frame.as_bytes(0));
+    let first_frame = super::frame(&tools, &source, times[0], "", false)?;
+    let next_frame = super::frame(&tools, &source, times[1], "", false)?;
+    assert_ne!(first_frame.image.as_bytes(0), next_frame.image.as_bytes(0));
     let thumbnail = super::thumbnail(&tools, &source, times[24])?;
     assert_eq!(thumbnail.as_bytes(0).unwrap().len(), 176 * 99 * 4);
 
@@ -79,7 +79,7 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     }
     assert_eq!(frames[0].0, 1.0);
     assert!(frames[2].0 > frames[0].0);
-    assert_ne!(frames[0].1.as_bytes(0), frames[2].1.as_bytes(0));
+    assert_ne!(frames[0].1.image.as_bytes(0), frames[2].1.image.as_bytes(0));
     playback.set_volume(0.0);
     drop(playback);
     let preset = Preset {
@@ -92,7 +92,7 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     };
     let mut queue = Queue::new(tools.clone());
     queue.add(
-        model::expand_sequence(&source, temp.path(), "interrupted", 0.0, 4.0, &preset)?,
+        model::expand_sequence(&source, temp.path(), "interrupted", 0.0, 4.0, &preset, &[])?,
         true,
     )?;
     queue.paused = false;
@@ -100,7 +100,7 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     assert_eq!(queue.active(), 1);
     let id = queue.jobs[0].id;
     queue.add(
-        model::expand_sequence(&source, temp.path(), "completed", 0.0, 2.0, &preset)?,
+        model::expand_sequence(&source, temp.path(), "completed", 0.0, 2.0, &preset, &[])?,
         true,
     )?;
     queue.stop(id);
@@ -158,7 +158,7 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     };
     queue.parallel = 2;
     queue.add(
-        model::expand_sequence(&source, temp.path(), "alternatives", 2.0, 4.0, &alternatives)?,
+        model::expand_sequence(&source, temp.path(), "alternatives", 2.0, 4.0, &alternatives, &[])?,
         true,
     )?;
     let first_alternative = queue.jobs[2].id;
@@ -274,7 +274,7 @@ ffmpeg -ss 1 -to 2 -i "source video.mkv" -c:v libvpx-vp9 -crf 18 -b:v 0 -pass 2 
             crfs: vec![crf],
             ..preset.clone()
         };
-        model::expand_sequence(&source, temp.path(), "renamed", 0.0, 2.0, &preset)
+        model::expand_sequence(&source, temp.path(), "renamed", 0.0, 2.0, &preset, &[])
     };
     edit_queue.add(job(18)?, true)?;
     let id = edit_queue.jobs[0].id;
@@ -415,7 +415,7 @@ fn audio_regions_change_only_their_part_of_the_output() -> Result<()> {
             audio_filter: model::audio_region_filters(&regions, start, end, origin).join(","),
             ..Preset::default()
         };
-        let encode = model::expand_sequence(&source, temp.path(), "x", start, end, &preset)?.remove(0);
+        let encode = model::expand_sequence(&source, temp.path(), "x", start, end, &preset, &[])?.remove(0);
         let output = temp.path().join("audio.wav");
         let mut arguments = super::arguments::input_args(&encode);
         arguments.extend(args(&["-map", "0:a:0", "-af"]));
@@ -450,6 +450,125 @@ fn audio_regions_change_only_their_part_of_the_output() -> Result<()> {
                 (peak - expected).abs() < 0.16,
                 "{name} at {time:.2}: {peak} instead of {expected}"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn video_regions_apply_to_the_selected_frames_and_round_trip_through_txt() -> Result<()> {
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let region = model::VideoRegion {
+        effect: model::VideoEffect::Grayscale,
+        start: 2.,
+        end: 3.,
+    };
+    let downscale = model::VideoRegion {
+        effect: model::VideoEffect::Nuked720,
+        start: 3.2,
+        end: 3.8,
+    };
+
+    for name in ["source.mkv", "source.m2ts"] {
+        let source_path = temp.path().join(name);
+        let status = command(&tools.ffmpeg)
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=128x72:r=10"])
+            .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+            .args(["-t", "5", "-c:v", "libx264", "-g", "10", "-c:a", "ac3"])
+            .arg(&source_path)
+            .status()?;
+        ensure!(status.success(), "Failed to generate {name}");
+
+        let source = tools.source(source_path)?;
+        let preset = Preset {
+            modes: vec![model::Mode::Vbr],
+            crfs: vec![18],
+            filters: vec![
+                model::VideoFilter {
+                    name: "Original".into(),
+                    graph: String::new(),
+                },
+                model::VideoFilter {
+                    name: "unsharp".into(),
+                    graph: "unsharp".into(),
+                },
+            ],
+            ..Preset::default()
+        };
+        let encodes = model::expand_sequence(&source, temp.path(), name, 1., 4., &preset, &[region, downscale])?;
+        assert_eq!(encodes.len(), 2);
+        assert_ne!(encodes[0].output, encodes[1].output);
+        for encode in &encodes {
+            super::write_initial_commands(encode)?;
+            let command_path = super::output_command_path(encode);
+            let imported = super::import_commands(&tools, &command_path)?.remove(0);
+            assert_eq!(imported.output, encode.output);
+            assert_eq!(imported.filter.graph, encode.filter.graph);
+            assert_eq!(imported.video_regions, [region, downscale]);
+        }
+
+        let effects = model::video_region_filters(
+            &[model::VideoRegion {
+                effect: model::VideoEffect::Grayscale,
+                start: 0.,
+                end: 1.,
+            }],
+            0.,
+            1.,
+            0.,
+        );
+        let comparison = super::frame(&tools, &source, 2.5, &effects, true)?;
+        assert!(comparison.paired);
+        assert_eq!(i32::from(comparison.image.size(0).width), 1920);
+        let pixels = comparison.image.as_bytes(0).unwrap();
+        let original = &pixels[100 * 4..100 * 4 + 3];
+        let filtered = &pixels[(100 + 960) * 4..(100 + 960) * 4 + 3];
+        assert!(original[2] > 200 && original[1] < 20 && original[0] < 20);
+        assert_eq!(filtered, [filtered[0]; 3]);
+
+        let effects = model::video_region_filters(
+            &[model::VideoRegion {
+                start: 0.,
+                end: 1.,
+                ..downscale
+            }],
+            0.,
+            1.,
+            0.,
+        );
+        assert!(super::frame(&tools, &source, 3.5, &effects, true)?.paired);
+
+        let original = &encodes[0];
+        let arguments = super::arguments::video_args(original, 2, &original.output);
+        let graph = &arguments.windows(2).find(|pair| pair[0] == "-vf").unwrap()[1];
+        let output = command(&tools.ffmpeg)
+            .args(["-loglevel", "error"])
+            .args(super::arguments::input_args(original))
+            .args(["-map", "0:v:0", "-vf"])
+            .arg(graph)
+            .args([
+                "-an",
+                "-pix_fmt",
+                "rgb24",
+                "-threads:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let frames: Vec<_> = output.stdout.chunks_exact(128 * 72 * 3).collect();
+        assert_eq!(frames.len(), 30, "{name}");
+        for (index, frame) in frames.iter().enumerate() {
+            let [red, green, blue] = [frame[0], frame[1], frame[2]];
+            if (11..19).contains(&index) {
+                assert_eq!([red, green, blue], [red; 3], "{name}, frame {index}");
+            } else if index < 9 || index > 20 {
+                assert!(red > 200 && green < 20 && blue < 20, "{name}, frame {index}");
+            }
         }
     }
     Ok(())

@@ -10,7 +10,7 @@ impl EncoderApp {
                 return false;
             }
         }
-        if !self.commit_selection(window, cx) {
+        if !self.commit_selection(window, cx) || !self.commit_video_selection(window, cx) {
             return false;
         }
 
@@ -29,12 +29,14 @@ impl EncoderApp {
                 sequence.set_start(editor.start, window, cx);
                 sequence.set_end(editor.end, window, cx);
                 sequence.audio_regions = editor.regions.clone();
+                sequence.video_regions.clone_from(&editor.video_regions);
             }
             Target::Job => {
                 if let Some(edit) = &mut self.edit {
                     edit.start = editor.start;
                     edit.end = editor.end;
                     edit.audio_regions = editor.regions.clone();
+                    edit.video_regions.clone_from(&editor.video_regions);
                 }
             }
             Target::Result => {}
@@ -61,10 +63,14 @@ impl EncoderApp {
             .unwrap_or(editor.duration)
             .clamp(editor.start, editor.duration);
         editor.regions = sequence.audio_regions.clone();
+        editor.video_regions.clone_from(&sequence.video_regions);
+        editor.player.variant = None;
         editor.selection = Selection::None;
+        editor.video_selection = Selection::None;
         editor.wave_view = None;
         editor.drag = None;
         editor.sync_selection(window, cx);
+        editor.sync_video_selection(window, cx);
         editor.sync_range(window, cx);
         let start = editor.start;
         self.seek_to(start, window, cx);

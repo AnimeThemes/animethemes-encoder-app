@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
 
-use super::{Mode, Preset, Source, VideoFilter};
+use super::{Mode, Preset, Source, VideoFilter, VideoRegion};
 
 #[derive(Clone, Debug)]
 pub struct Encode {
@@ -20,6 +20,7 @@ pub struct Encode {
     pub max_bitrate: u32,
     pub threads: u32,
     pub filter: VideoFilter,
+    pub video_regions: Vec<VideoRegion>,
     pub audio_filter: String,
     pub limit_size: bool,
 }
@@ -107,6 +108,7 @@ pub fn expand_sequence(
     start: f64,
     end: f64,
     preset: &Preset,
+    video_regions: &[VideoRegion],
 ) -> Result<Vec<Encode>> {
     ensure!(output_dir.is_dir(), "Select a valid output directory.");
     ensure!(
@@ -167,6 +169,7 @@ pub fn expand_sequence(
                             max_bitrate,
                             threads: preset.threads,
                             filter: filter.clone(),
+                            video_regions: video_regions.to_vec(),
                             audio_filter: preset.audio_filter.clone(),
                             limit_size: preset.limit_size,
                         });
@@ -203,7 +206,7 @@ mod tests {
                 ..Preset::default()
             };
             let directory = std::env::temp_dir();
-            Ok(expand_sequence(&source, &directory, base, 0.0, 1.0, &preset)?.remove(0))
+            Ok(expand_sequence(&source, &directory, base, 0.0, 1.0, &preset, &[])?.remove(0))
         };
         let renamed = |original: &Encode, edited: &Encode| {
             let output = original.renamed_output(edited);

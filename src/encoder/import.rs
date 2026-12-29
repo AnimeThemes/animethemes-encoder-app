@@ -257,12 +257,13 @@ fn parse_job(tools: &Tools, directory: &Path, arguments: &[String]) -> Result<En
     );
 
     let graph = option(arguments, "-vf").unwrap_or_default();
+    let (video_regions, graph) = crate::model::take_video_regions(graph, source.filter_origin(start));
     let mut filter = video_filters()
         .into_iter()
         .find(|filter| filter.graph == graph)
         .unwrap_or_else(|| VideoFilter {
             name: "Imported".into(),
-            graph: graph.into(),
+            graph,
         });
 
     // The native pipeline recalculates normalization and stereo conversion.
@@ -303,6 +304,7 @@ fn parse_job(tools: &Tools, directory: &Path, arguments: &[String]) -> Result<En
         max_bitrate,
         threads,
         filter,
+        video_regions,
         audio_filter,
         limit_size: option(arguments, "-fs").is_some(),
     })

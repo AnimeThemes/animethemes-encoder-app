@@ -12,6 +12,7 @@ use image::{Frame, RgbaImage};
 use rodio::{OutputStream, OutputStreamBuilder, Sink};
 
 use super::Tools;
+use super::preview::{PreviewFrame, preview_graph};
 use super::tools::command;
 use crate::model::{AudioRegion, Source, audio_gain};
 
@@ -21,20 +22,23 @@ const FPS: f64 = 30.0;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 
-/// Audio changes heard in the preview.
+/// Effects in the preview.
 #[derive(Clone, Default)]
-pub struct PreviewAudio {
+pub struct PreviewEffects {
     pub regions: Vec<AudioRegion>,
     /// FFmpeg audio filters of the sequence.
-    pub filters: String,
-    /// Source time at which the clock of `filters` is zero.
-    pub origin: f64,
+    pub audio: String,
+    /// Source time at which the audio filter clock is zero.
+    pub audio_origin: f64,
+    /// Timed video filters based on the playback clock.
+    pub video: String,
+    pub compare: bool,
 }
 
 type Regions = Arc<Mutex<Arc<[AudioRegion]>>>;
 
 pub enum PlaybackEvent {
-    Frame(f64, Arc<RenderImage>),
+    Frame(f64, PreviewFrame),
     Warning(String),
     Finished(Result<()>),
 }
@@ -47,13 +51,13 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(tools: Tools, source: Source, start: f64, volume: f32, audio: PreviewAudio) -> Self {
+    pub fn start(tools: Tools, source: Source, start: f64, volume: f32, effects: PreviewEffects) -> Self {
         let (sender, events) = mpsc::sync_channel(3);
         let stopped = Arc::new(AtomicBool::new(false));
         let gain = Arc::new(AtomicU32::new(volume.to_bits()));
         let worker_stop = stopped.clone();
         let worker_gain = gain.clone();
-        let regions: Regions = Arc::new(Mutex::new(audio.regions.into()));
+        let regions: Regions = Arc::new(Mutex::new(effects.regions.into()));
         let worker_regions = regions.clone();
         thread::spawn(move || {
             let result = play(
@@ -63,7 +67,9 @@ impl Playback {
                 &worker_stop,
                 &worker_gain,
                 &worker_regions,
-                &audio_filter(&audio.filters, start - audio.origin),
+                &audio_filter(&effects.audio, start - effects.audio_origin),
+                &effects.video,
+                effects.compare,
                 &sender,
             );
             let _ = sender.send(PlaybackEvent::Finished(result));
@@ -257,18 +263,36 @@ fn play(
     stopped: &Arc<AtomicBool>,
     volume: &AtomicU32,
     regions: &Regions,
-    filter: &str,
+    audio_filter: &str,
+    video_filter: &str,
+    compare: bool,
     sender: &SyncSender<PlaybackEvent>,
 ) -> Result<()> {
     let mut command = input(tools, source, start);
-    command.args([
-        "-map", &format!("0:{}", source.video),
-        "-an", "-filter_threads", "2", "-vf",
+    let paired = compare && !video_filter.is_empty();
+    let graph = preview_graph(
+        video_filter,
         "fps=30,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1",
-        "-pix_fmt", "bgra", "-threads:v", "1", "-f", "rawvideo", "pipe:1",
+        paired,
+    );
+    command.args([
+        "-map",
+        &format!("0:{}", source.video),
+        "-an",
+        "-filter_threads",
+        "2",
+        "-vf",
+        &graph,
+        "-pix_fmt",
+        "bgra",
+        "-threads:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "pipe:1",
     ]);
     let mut video = Decoder::spawn(command)?;
-    let audio = match Audio::open(tools, source, start, stopped.clone(), regions.clone(), filter) {
+    let audio = match Audio::open(tools, source, start, stopped.clone(), regions.clone(), audio_filter) {
         Ok(audio) => Some(audio),
         Err(error) => {
             let _ = sender.send(PlaybackEvent::Warning(error.to_string()));
@@ -277,8 +301,9 @@ fn play(
     };
     let mut clock = None;
     let mut index = 0u64;
+    let width = if paired { WIDTH * 2 } else { WIDTH };
     while !stopped.load(Ordering::Relaxed) {
-        let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        let mut pixels = vec![0; (width * HEIGHT * 4) as usize];
         match video.stdout.read_exact(&mut pixels) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
@@ -308,9 +333,10 @@ fn play(
             );
         }
 
-        let image = RgbaImage::from_raw(WIDTH, HEIGHT, pixels).unwrap();
+        let image = RgbaImage::from_raw(width, HEIGHT, pixels).unwrap();
         let frame = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(image)]));
-        if let Err(TrySendError::Disconnected(_)) = sender.try_send(PlaybackEvent::Frame(start + offset, frame)) {
+        let picture = PreviewFrame { image: frame, paired };
+        if let Err(TrySendError::Disconnected(_)) = sender.try_send(PlaybackEvent::Frame(start + offset, picture)) {
             return Ok(());
         }
         index += 1;

@@ -87,6 +87,26 @@ impl EncoderApp {
         } else {
             "Download FFmpeg"
         };
+        let can_download = encoder::download_supported() && !installed;
+        let download = Button::new("download-ffmpeg")
+            .small()
+            .disabled(
+                self.ffmpeg_downloading
+                    || self.ffmpeg_version.is_none()
+                    || self.updating
+                    || (self.ffmpeg_download.is_some() && self.ffmpeg_in_use()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.download_or_install_ffmpeg(cx)));
+        if self.sidebar_collapsed {
+            return div().when(can_download, |el| {
+                el.child(
+                    download
+                        .icon(gpui_kit::assets::IconName::Film)
+                        .tooltip(format!("{title} · {description}"))
+                        .accessibility_label(title),
+                )
+            });
+        }
 
         div()
             .border_t_1()
@@ -112,19 +132,7 @@ impl EncoderApp {
                     )))
                     .child(div().flex_1().min_w_0().child(description)),
             )
-            .when(encoder::download_supported() && !installed, |el| {
-                el.child(
-                    button("download-ffmpeg", title)
-                        .small()
-                        .disabled(
-                            self.ffmpeg_downloading
-                                || self.ffmpeg_version.is_none()
-                                || self.updating
-                                || (self.ffmpeg_download.is_some() && self.ffmpeg_in_use()),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.download_or_install_ffmpeg(cx))),
-                )
-            })
+            .when(can_download, |el| el.child(download.label(title)))
             .child(
                 div()
                     .text_xs()

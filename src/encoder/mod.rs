@@ -1,7 +1,8 @@
 mod preview;
-pub use preview::{frame, frame_times, thumbnail};
+pub(crate) use pipeline::join_filter as join_preview_filters;
+pub use preview::{PreviewFrame, frame, frame_times, thumbnail};
 mod playback;
-pub use playback::{Playback, PlaybackEvent, PreviewAudio};
+pub use playback::{Playback, PlaybackEvent, PreviewEffects};
 mod arguments;
 mod control;
 mod export;

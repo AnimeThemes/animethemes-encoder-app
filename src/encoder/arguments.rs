@@ -1,7 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use crate::model::{Encode, Mode, command_time};
+use super::pipeline::join_filter;
+use crate::model::{Encode, Mode, command_time, video_region_filters};
 
 pub(super) fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
@@ -95,8 +96,15 @@ pub(super) fn video_args(encode: &Encode, pass: u32, log: &Path) -> Vec<OsString
     };
     pair(&mut arguments, "-g", interval.to_string());
     pair(&mut arguments, "-threads", encode.threads.to_string());
-    if !encode.filter.graph.is_empty() {
-        pair(&mut arguments, "-vf", &encode.filter.graph);
+    let regions = video_region_filters(
+        &encode.video_regions,
+        encode.start,
+        encode.end,
+        encode.source.filter_origin(encode.start),
+    );
+    let graph = join_filter(&regions, &encode.filter.graph);
+    if !graph.is_empty() {
+        pair(&mut arguments, "-vf", graph);
     }
     arguments.extend(args(&[
         "-tile-columns",

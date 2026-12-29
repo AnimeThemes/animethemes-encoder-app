@@ -5,10 +5,14 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 
 use super::*;
 
+mod filmstrip;
+mod player;
 mod sequences;
 mod shortcuts;
+mod still_preview;
 mod thumbnails;
 mod timeline;
+mod video_effects;
 mod waveform;
 
 use waveform::Selection;
@@ -57,6 +61,15 @@ enum Drag {
     },
     /// Last horizontal position while panning the waveform with the middle button.
     Pan(f32),
+    Filmstrip {
+        anchor: f64,
+        moved: bool,
+    },
+    Comparison,
+    PlayerResize {
+        anchor: Pixels,
+        height: f32,
+    },
 }
 
 impl Drag {
@@ -125,7 +138,7 @@ pub(super) struct VideoEditor {
     times: Vec<f64>,
     /// Keeps the pointer inside the selected area.
     locked: bool,
-    /// Plays the audio with its effects and filters instead of the original.
+    /// Previews the effects and the sequence's audio filters.
     filtered: bool,
     drag: Option<Drag>,
     waveform: Option<Arc<encoder::Waveform>>,
@@ -133,8 +146,12 @@ pub(super) struct VideoEditor {
     _waveform_stop: StopOnDrop,
     wave_view: Option<(f64, f64)>,
     regions: Vec<model::AudioRegion>,
+    video_regions: Vec<model::VideoRegion>,
     selection: Selection,
     selection_fields: [Field; 2],
+    video_selection: Selection,
+    video_selection_fields: [Field; 2],
+    filmstrip: filmstrip::Filmstrip,
     volume: Entity<SliderState>,
     timestamps: [Field; 3],
     dirty: [bool; 3],
@@ -142,7 +159,9 @@ pub(super) struct VideoEditor {
     _subscriptions: Vec<Subscription>,
     playback: Option<encoder::Playback>,
     resume_after_seek: bool,
-    picture: Option<Arc<RenderImage>>,
+    picture: Option<encoder::PreviewFrame>,
+    still_preview: still_preview::StillPreview,
+    player: player::Player,
     thumbnails: thumbnails::Thumbnails,
     generation: u64,
     loading: bool,
@@ -215,9 +234,10 @@ impl VideoEditor {
     pub(super) fn release(mut self, cx: &mut App) {
         self.playback.take();
         if let Some(image) = self.picture.take() {
-            cx.drop_image(image, None);
+            cx.drop_image(image.image, None);
         }
         self.thumbnails.release(cx);
+        self.filmstrip.release(cx);
     }
 }
 
@@ -235,8 +255,7 @@ impl EncoderApp {
         };
         let start = sequence.start_time(cx).unwrap_or(0.);
         let end = sequence.end_time(cx).ok().flatten();
-        let regions = sequence.audio_regions.clone();
-        self.open_editor(target, draft.source.clone(), (start, end), regions, window, cx);
+        self.open_editor(target, draft.source.clone(), (start, end), window, cx);
     }
 
     pub(super) fn open_job_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -247,7 +266,6 @@ impl EncoderApp {
             Target::Job,
             edit.original.source.clone(),
             (edit.start, Some(edit.end)),
-            edit.audio_regions.clone(),
             window,
             cx,
         );
@@ -265,7 +283,7 @@ impl EncoderApp {
                     return;
                 }
                 match result {
-                    Ok(source) => this.open_editor(Target::Result, source, (0., None), Vec::new(), window, cx),
+                    Ok(source) => this.open_editor(Target::Result, source, (0., None), window, cx),
                     Err(error) => this.notify(format!("Could not open the encode: {error:#}"), true, cx),
                 }
             });
@@ -282,17 +300,18 @@ impl EncoderApp {
         self.show(page, cx);
     }
 
+    fn editor_settings(&self) -> Option<&SettingsForm> {
+        match self.video_editor.as_ref().map(|editor| editor.target) {
+            Some(Target::Sequence { id, .. }) => Some(&self.form.sequence(id).settings),
+            Some(Target::Job) => self.edit.as_ref().map(|edit| &edit.settings),
+            _ => None,
+        }
+    }
+
     /// Custom audio filters of the edited sequence or job.
     fn editor_filters(&self, cx: &App) -> String {
-        match self.video_editor.as_ref().map(|editor| editor.target) {
-            Some(Target::Sequence { id, .. }) => self.form.sequence(id).settings.audio_filter(cx),
-            Some(Target::Job) => self
-                .edit
-                .as_ref()
-                .map(|edit| edit.settings.audio_filter(cx))
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
+        self.editor_settings()
+            .map_or_else(String::new, |settings| settings.audio_filter(cx))
     }
 
     fn open_editor(
@@ -300,13 +319,24 @@ impl EncoderApp {
         target: Target,
         source: Source,
         (start, end): (f64, Option<f64>),
-        regions: Vec<model::AudioRegion>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let duration = source.media.duration().unwrap_or(1.);
         let start = start.clamp(0., duration);
         let end = end.unwrap_or(duration).clamp(start, duration);
+        let (regions, video_regions) = match target {
+            Target::Sequence { id, .. } => {
+                let sequence = self.form.sequence(id);
+                (sequence.audio_regions.clone(), sequence.video_regions.clone())
+            }
+            Target::Job => self
+                .edit
+                .as_ref()
+                .map(|edit| (edit.audio_regions.clone(), edit.video_regions.clone()))
+                .unwrap_or_default(),
+            Target::Result => Default::default(),
+        };
         let volume = cx.new(|_| {
             SliderState::new()
                 .min(0.)
@@ -316,6 +346,7 @@ impl EncoderApp {
         });
         let timestamps = [start, start, end].map(|time| field(&model::sequence_time(time), "", window, cx));
         let selection_fields = [(); 2].map(|_| field("", "", window, cx));
+        let video_selection_fields = [(); 2].map(|_| field("", "", window, cx));
         let volume_subscription = cx.subscribe(&volume, |this, _, event: &SliderEvent, cx| {
             if let SliderEvent::Change(SliderValue::Single(value)) | SliderEvent::Release(SliderValue::Single(value)) =
                 event
@@ -335,6 +366,23 @@ impl EncoderApp {
                     InputEvent::Blur => {
                         this.commit_selection(window, cx);
                     }
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                }),
+            );
+        }
+        for input in &video_selection_fields {
+            subscriptions.push(
+                cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        if this.commit_video_selection(window, cx) {
+                            this.focus_player(window, cx);
+                        }
+                    }
+                    InputEvent::Blur => {
+                        this.commit_video_selection(window, cx);
+                    }
+                    InputEvent::Change => cx.notify(),
                     _ => {}
                 }),
             );
@@ -393,8 +441,12 @@ impl EncoderApp {
             _waveform_stop: StopOnDrop(waveform_stop.clone()),
             wave_view: None,
             regions,
+            video_regions,
             selection: Selection::None,
             selection_fields,
+            video_selection: Selection::None,
+            video_selection_fields,
+            filmstrip: filmstrip::Filmstrip::default(),
             volume,
             timestamps,
             dirty: [false; 3],
@@ -403,6 +455,8 @@ impl EncoderApp {
             playback: None,
             resume_after_seek: false,
             picture: None,
+            still_preview: still_preview::StillPreview::default(),
+            player: player::Player::default(),
             thumbnails: thumbnails::Thumbnails::default(),
             generation: 0,
             loading: true,
@@ -413,6 +467,7 @@ impl EncoderApp {
         self.notice = None;
         self.focus_player(window, cx);
         self.preview_at(start, window, cx);
+        self.load_filmstrip(cx);
         let editor_id = self.video_editor.as_ref().unwrap().id();
         let tools = self.tools.clone();
         let wave_source = source.clone();
@@ -451,53 +506,6 @@ impl EncoderApp {
         .detach();
     }
 
-    fn preview_at(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.video_editor.as_mut() else {
-            return;
-        };
-        editor.playback.take();
-        editor.resume_after_seek = false;
-        editor.position(position, true, window, cx);
-        editor.generation += 1;
-        editor.loading = true;
-        let generation = editor.generation;
-        let editor_id = editor.id();
-        let source = editor.source.clone();
-        let time = frame_at(&editor.times, position).unwrap_or_else(|| {
-            position
-                .min(source.media.duration().unwrap_or(position) - 0.001)
-                .max(0.)
-        });
-        let tools = self.tools.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { encoder::frame(&tools, &source, time) });
-        cx.spawn(async move |view, cx| {
-            let result = task.await;
-            let _ = view.update(cx, |this, cx| {
-                if let Some(editor) = this
-                    .video_editor
-                    .as_mut()
-                    .filter(|e| e.id() == editor_id && e.generation == generation)
-                {
-                    editor.loading = false;
-                    match result {
-                        Ok(image) => {
-                            if let Some(previous) = editor.picture.replace(image) {
-                                cx.drop_image(previous, None);
-                            }
-                            editor.error = None;
-                        }
-                        Err(e) => editor.error = Some(e.to_string()),
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn toggle_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.video_editor.as_mut() else {
             return;
@@ -521,6 +529,7 @@ impl EncoderApp {
     }
 
     fn seek_to(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_filmstrip(cx);
         let Some(editor) = self.video_editor.as_mut() else {
             return;
         };
@@ -536,6 +545,7 @@ impl EncoderApp {
 
     fn start_playback(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
         let filters = self.editor_filters(cx);
+        let variant = self.preview_variant(cx);
         let Some(editor) = self.video_editor.as_mut() else {
             return;
         };
@@ -548,10 +558,12 @@ impl EncoderApp {
             editor.source.clone(),
             position,
             self.preview_volume,
-            encoder::PreviewAudio {
+            encoder::PreviewEffects {
                 regions: editor.preview_regions(),
-                filters,
-                origin: editor.source.filter_origin(editor.start),
+                audio: filters,
+                audio_origin: editor.source.filter_origin(editor.start),
+                video: encoder::join_preview_filters(&editor.playback_effects(position), &variant),
+                compare: editor.player.compare,
             },
         ));
         editor.generation += 1;
@@ -597,7 +609,7 @@ impl EncoderApp {
                             editor.loading = false;
                             editor.position(position, false, window, cx);
                             if let Some(previous) = editor.picture.replace(image) {
-                                cx.drop_image(previous, Some(window));
+                                cx.drop_image(previous.image, Some(window));
                             }
                         }
                         let (_, end) = editor.limits();
@@ -698,6 +710,7 @@ impl EncoderApp {
         if timestamp != Timestamp::Cursor {
             editor.update_audio();
             editor.sync_selection(window, cx);
+            editor.sync_video_selection(window, cx);
             editor.sync_timestamp(timestamp, window, cx);
         }
         let position = if timestamp == Timestamp::Cursor {
@@ -735,13 +748,15 @@ impl EncoderApp {
         }
         editor.update_audio();
         editor.sync_selection(window, cx);
+        editor.sync_video_selection(window, cx);
         editor.sync_timestamp(if start { Timestamp::Start } else { Timestamp::End }, window, cx);
         editor.input_error = None;
         // Filter times are relative to the start, so apply them again.
-        if start && editor.playing() {
+        if start && editor.playing() || !editor.video_regions.is_empty() {
             let position = editor.cursor;
             self.seek_to(position, window, cx);
         }
+        self.load_filmstrip(cx);
         cx.notify();
     }
 
@@ -751,10 +766,8 @@ impl EncoderApp {
             return;
         };
         editor.filtered = self.preview_filters;
-        if editor.playing() {
-            let position = editor.cursor;
-            self.seek_to(position, window, cx);
-        }
+        let position = editor.cursor;
+        self.seek_to(position, window, cx);
         cx.notify();
     }
 
@@ -780,6 +793,7 @@ impl EncoderApp {
             Some(Drag::Timestamp(timestamp)) => {
                 editor.update_audio();
                 editor.sync_selection(window, cx);
+                editor.sync_video_selection(window, cx);
                 let position = editor.time(timestamp);
                 self.seek_to(position, window, cx);
             }
@@ -802,6 +816,12 @@ impl EncoderApp {
                 self.seek_to(milliseconds(anchor), window, cx);
             }
             Some(Drag::Wave { .. } | Drag::Pan(_)) => cx.notify(),
+            Some(Drag::Filmstrip { anchor, moved: false }) => {
+                editor.video_selection = Selection::None;
+                editor.sync_video_selection(window, cx);
+                self.seek_to(anchor, window, cx);
+            }
+            Some(Drag::Filmstrip { .. } | Drag::Comparison | Drag::PlayerResize { .. }) => cx.notify(),
             None => {}
         }
     }
@@ -877,100 +897,13 @@ impl EncoderApp {
             .child(heading(filename(&e.source.path)))
             .child(
                 div()
-                    .w_full()
-                    .h(px(380.))
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(0x111111))
-                    .when_some(e.picture.clone(), |el, image| {
-                        el.child(img(image).w_full().h_full().object_fit(ObjectFit::Contain))
-                    })
-                    .when(e.picture.is_none(), |el| {
-                        el.child(label(if e.loading {
-                            "Loading preview…"
-                        } else {
-                            "Preview unavailable"
-                        }))
-                    }),
+                    .flex_col()
+                    .child(self.player_picture(cx))
+                    .child(self.player_resize_handle(cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        button("play-pause", if e.playing() { "Pause" } else { "Play" })
-                            .primary()
-                            .w(px(64.))
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_playback(window, cx))),
-                    )
-                    .when(editable, |el| {
-                        el.child(
-                            button(
-                                "pointer-lock",
-                                if e.locked {
-                                    "Pointer: selected area"
-                                } else {
-                                    "Pointer: whole video"
-                                },
-                            )
-                            .icon(if e.locked {
-                                gpui_kit::assets::IconName::Lock
-                            } else {
-                                gpui_kit::assets::IconName::LockOpen
-                            })
-                            .toggled(e.locked)
-                            .tooltip(if e.locked {
-                                "Allow the pointer outside the selected area"
-                            } else {
-                                "Keep the pointer inside the selected area"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_pointer_lock(window, cx))),
-                        )
-                        .child(
-                            button(
-                                "preview-filters",
-                                if e.filtered {
-                                    "Audio: filtered"
-                                } else {
-                                    "Audio: original"
-                                },
-                            )
-                            .toggled(e.filtered)
-                            .tooltip(if e.filtered {
-                                "Listen to the original audio"
-                            } else {
-                                "Listen with the audio effects and filters"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview_filters(window, cx))),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .child(self.shortcuts_button(cx))
-                    .child(label("Volume"))
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .flex_shrink_0()
-                            .child(Slider::new(&e.volume).accessibility_label("Volume")),
-                    )
-                    .child(
-                        div()
-                            .w(px(38.))
-                            .flex_shrink_0()
-                            .child(label(format!("{:.0}%", self.preview_volume * 100.))),
-                    ),
-            )
-            .child(
-                div().flex().flex_col().child(self.timeline_view(cx)).child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .child(label(model::sequence_time(0.)))
-                        .child(label(model::sequence_time(e.duration))),
-                ),
-            )
+            .child(self.player_toolbar(cx))
+            .child(self.player_timeline(cx))
             .child(div().flex().gap_3().map(|el| {
                 if editable {
                     el.justify_between()
@@ -985,6 +918,7 @@ impl EncoderApp {
             .when_some(e.input_error.clone(), |el, error| {
                 el.child(div().text_color(rgb(RED)).text_sm().child(error))
             })
+            .when(editable, |el| el.child(self.video_effects_view(cx)))
             .child(self.waveform_view(cx))
             .when_some(self.editor_sequences(cx), |el, sequences| el.child(sequences))
             .child(
@@ -1006,5 +940,114 @@ impl EncoderApp {
                         )))
                     }),
             )
+    }
+
+    pub(super) fn fullscreen_video_view(&self, cx: &mut Context<Self>) -> Div {
+        let editor = self.video_editor.as_ref().unwrap();
+        div()
+            .size_full()
+            .bg(rgb(0x111111))
+            .text_color(rgb(TEXT))
+            .track_focus(&editor.focus)
+            .capture_key_down(cx.listener(Self::video_shortcut))
+            .flex()
+            .flex_col()
+            .child(self.player_picture(cx))
+            .when_some(editor.error.clone(), |el, error| el.child(label(error)))
+            .child(
+                div()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(BG))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.player_toolbar(cx))
+                    .child(self.player_timeline(cx)),
+            )
+    }
+
+    fn player_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let e = self.video_editor.as_ref().unwrap();
+        let editable = !e.read_only();
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("play-pause")
+                    .icon(if e.playing() {
+                        gpui_kit::assets::IconName::Pause
+                    } else {
+                        gpui_kit::assets::IconName::Play
+                    })
+                    .tooltip(if e.playing() { "Pause" } else { "Play" })
+                    .accessibility_label(if e.playing() { "Pause" } else { "Play" })
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_playback(window, cx))),
+            )
+            .when(editable, |el| {
+                el.child(
+                    Button::new("pointer-lock")
+                        .icon(if e.locked {
+                            gpui_kit::assets::IconName::Lock
+                        } else {
+                            gpui_kit::assets::IconName::LockOpen
+                        })
+                        .toggled(e.locked)
+                        .accessibility_label(if e.locked {
+                            "Unlock pointer"
+                        } else {
+                            "Lock pointer to selected area"
+                        })
+                        .tooltip(if e.locked {
+                            "Allow the pointer outside the selected area"
+                        } else {
+                            "Keep the pointer inside the selected area"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_pointer_lock(window, cx))),
+                )
+                .child(
+                    button(
+                        "preview-filters",
+                        if e.filtered { "Effects: on" } else { "Effects: off" },
+                    )
+                    .toggled(e.filtered)
+                    .tooltip(if e.filtered {
+                        "Preview the original video and audio"
+                    } else {
+                        "Preview the video and audio effects"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_preview_filters(window, cx))),
+                )
+            })
+            .child(div().flex_1())
+            .child(self.player_buttons(cx))
+            .child(self.shortcuts_button(cx))
+            .child(label("Volume"))
+            .child(
+                div()
+                    .w(px(110.))
+                    .flex_shrink_0()
+                    .child(Slider::new(&e.volume).accessibility_label("Volume")),
+            )
+            .child(
+                div()
+                    .w(px(38.))
+                    .flex_shrink_0()
+                    .child(label(format!("{:.0}%", self.preview_volume * 100.))),
+            )
+    }
+
+    fn player_timeline(&self, cx: &mut Context<Self>) -> Div {
+        let editor = self.video_editor.as_ref().unwrap();
+        div().flex().flex_col().child(self.timeline_view(cx)).child(
+            div()
+                .flex()
+                .justify_between()
+                .child(label(model::sequence_time(0.)))
+                .child(label(model::sequence_time(editor.duration))),
+        )
     }
 }
