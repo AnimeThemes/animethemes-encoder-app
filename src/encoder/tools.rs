@@ -11,23 +11,45 @@ pub struct Tools {
     pub ffprobe: PathBuf,
 }
 
-/// FFmpeg version shipped with this version of the application.
-pub fn pinned_version() -> String {
-    let pin: serde_json::Value = serde_json::from_str(include_str!("../../ffmpeg.json")).expect("ffmpeg.json is valid");
-    pin["version"].as_str().expect("ffmpeg.json has a version").to_owned()
+pub struct ToolVersion {
+    pub version: String,
+    pub matches_pin: bool,
+    pub app_local: bool,
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct FfmpegPin {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+pub(super) fn ffmpeg_pin() -> FfmpegPin {
+    serde_json::from_str(include_str!("../../ffmpeg.json")).expect("ffmpeg.json is valid")
+}
+
+pub(super) fn app_root() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .context("Invalid app directory.")?
+        .to_owned())
 }
 
 impl Tools {
-    /// Uses the bundled FFmpeg, then the one downloaded for development by
-    /// `scripts/fetch-ffmpeg.ps1`, then the one in PATH.
+    /// Prefer the app-local installation, then the development cache in debug builds, then PATH.
     pub fn discover() -> Self {
         let exe = std::env::current_exe().unwrap_or_default();
-        let cached = format!(".ffmpeg-cache/ffmpeg-{}/bin", pinned_version());
+        let cached = format!(".ffmpeg-cache/ffmpeg-{}/bin", ffmpeg_pin().version);
         let directory = exe
             .parent()
             .map(|parent| parent.join("ffmpeg").join("bin"))
             .into_iter()
-            .chain(exe.ancestors().skip(1).map(|parent| parent.join(&cached)))
+            .chain(
+                exe.ancestors()
+                    .skip(1)
+                    .filter(|_| cfg!(debug_assertions))
+                    .map(|parent| parent.join(&cached)),
+            )
             .find(|directory| {
                 ["ffmpeg", "ffprobe"].iter().all(|name| {
                     directory
@@ -36,6 +58,10 @@ impl Tools {
                 })
             })
             .unwrap_or_default();
+        Self::in_directory(&directory)
+    }
+
+    pub(super) fn in_directory(directory: &Path) -> Self {
         let binary = |name: &str| directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         Self {
             ffmpeg: binary("ffmpeg"),
@@ -43,25 +69,15 @@ impl Tools {
         }
     }
 
-    pub fn version(&self) -> Result<String> {
-        let output = command(&self.ffmpeg)
-            .arg("-version")
-            .output()
-            .context("FFmpeg is unavailable.")?;
-        ensure!(output.status.success(), "FFmpeg failed to start.");
-        let version = String::from_utf8_lossy(&output.stdout);
-        let version = version
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(2))
-            .context("Could not determine FFmpeg version.")?;
-        let version = version.split("-full_build").next().unwrap_or(version);
-        let pinned = pinned_version();
-        if version.trim_start_matches('n') == pinned {
-            Ok(format!("FFmpeg {version}"))
-        } else {
-            Ok(format!("Using FFmpeg {version} instead of {pinned}"))
-        }
+    pub fn version(&self) -> Result<ToolVersion> {
+        let version = binary_version(&self.ffmpeg, "FFmpeg")?;
+        let probe = binary_version(&self.ffprobe, "FFprobe")?;
+        let pinned = ffmpeg_pin().version;
+        Ok(ToolVersion {
+            matches_pin: version.trim_start_matches('n') == pinned && probe.trim_start_matches('n') == pinned,
+            app_local: app_root().is_ok_and(|root| self.ffmpeg == Self::in_directory(&root.join("ffmpeg/bin")).ffmpeg),
+            version,
+        })
     }
 
     pub fn probe(&self, path: &Path) -> Result<Media> {
@@ -86,6 +102,21 @@ impl Tools {
         let media = self.probe(&path)?;
         Source::new(path, media)
     }
+}
+
+fn binary_version(path: &Path, name: &str) -> Result<String> {
+    let output = command(path)
+        .arg("-version")
+        .output()
+        .with_context(|| format!("{name} is unavailable."))?;
+    ensure!(output.status.success(), "{name} failed to start.");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let version = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(2))
+        .with_context(|| format!("Could not determine {name} version."))?;
+    Ok(version.split("-full_build").next().unwrap_or(version).to_owned())
 }
 
 pub(super) fn command(path: &Path) -> Command {

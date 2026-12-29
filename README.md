@@ -8,7 +8,9 @@ Based on the workflows in the [AnimeThemes Batch Encoder](https://github.com/Ani
 
 Download the Windows x64 ZIP from the release page, extract the entire archive, then open `animethemes-encoder.exe`.
 
-Each application version ships one exact FFmpeg build, pinned in `ffmpeg.json`, so everyone on the same version encodes with the same FFmpeg and FFprobe. No separate FFmpeg installation or PATH configuration is required.
+Use **Download FFmpeg** in the sidebar to install the recommended FFmpeg and FFprobe in `ffmpeg/bin` next to the executable. Extract the app to a folder you can write to. The download is verified against the SHA-256 checksum in `ffmpeg.json`. If you already have FFmpeg and FFprobe on PATH, you can use those. The sidebar offers **Update FFmpeg** when the detected version differs from the recommended version.
+
+To upgrade from a version that bundled FFmpeg, extract this ZIP over the app files once. The existing `ffmpeg` directory can stay in place. Subsequent app updates preserve your FFmpeg installation.
 
 ## Workflow
 
@@ -33,7 +35,7 @@ The audio waveform shows the selected area by default and can be zoomed. Drag ov
 
 The player applies these effects and the sequence's **Audio filters**. Use the **Audio** button to compare them with the original audio. Loudness normalization is only applied when encoding. Use **View** on a completed encode in the queue to watch the result, with its waveform, in the application.
 
-Notifications are individually opt-in for started, completed, and failed encodes. The sidebar also checks the latest GitHub release and installs its complete verified portable package, including FFmpeg and FFprobe. Release builds use the repository provided by GitHub Actions, with AnimeThemes/animethemes-encoder-app as the local-build default.
+Notifications are individually opt-in for started, completed, and failed encodes. The sidebar checks the latest GitHub release and verifies the portable ZIP before applying an app update. Release builds use the repository provided by GitHub Actions, with AnimeThemes/animethemes-encoder-app as the local-build default.
 
 Each generated output receives its own `.txt` command file with the same filename stem as its WebM. These are created with the job and refreshed with measured audio normalization during encoding or export. **Clear TXT** renames the file to the base output name and removes directory paths and encoding suffixes from its commands. **Clear WebM** removes the same suffixes from the filename of a completed WebM. If the destination already exists, the files are left intact. Cleared commands use relative paths, so place the source video in the working directory when running them manually.
 
@@ -45,7 +47,7 @@ Install Rust and the native build tools needed by GPUI for your platform. For Wi
 cargo run
 ```
 
-Portable builds use the bundled `ffmpeg/bin` directory. To develop with the same FFmpeg, download it once into `.ffmpeg-cache`:
+The app prefers its local `ffmpeg/bin` directory. Debug builds also look in `.ffmpeg-cache`, which can be populated with:
 
 ```powershell
 ./scripts/fetch-ffmpeg.ps1
@@ -61,7 +63,7 @@ From the project root:
 ./scripts/package-windows.ps1
 ```
 
-The script downloads the pinned Windows build from the [Gyan.dev releases](https://github.com/GyanD/codexffmpeg/releases), verifies it against the SHA-256 checksum in `ffmpeg.json`, and creates `dist/AnimeThemes-Encoder-windows-x64.zip` with the release executable and bundled tools. The FFmpeg license, build details, and source revision ship in the archive. To update FFmpeg, change the version, URL, and checksum in `ffmpeg.json` and release a new application version.
+The script creates `dist/AnimeThemes-Encoder-windows-x64.zip` with the release executable, license, and README. The in-app Windows x64 download uses the pinned build from the [Gyan.dev releases](https://github.com/GyanD/codexffmpeg/releases) and installs its license and build details with the tools. To change the recommended FFmpeg build, update the version, URL, and checksum in `ffmpeg.json` and release a new application version.
 
 ## Project structure
 

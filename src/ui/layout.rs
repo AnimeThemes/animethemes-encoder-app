@@ -96,44 +96,11 @@ impl EncoderApp {
                     button("install-update", format!("Update & restart ({})", update.version))
                         .primary()
                         .small()
-                        .disabled(self.updating)
+                        .disabled(self.updating || self.ffmpeg_downloading)
                         .on_click(cx.listener(move |this, _, _, cx| this.install_update(update.clone(), cx))),
                 )
             })
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .pt_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label("FFmpeg"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(div().mt_1().size(px(7.0)).rounded_full().bg(rgb(
-                                if self.version.starts_with("FFmpeg ")
-                                    && !self.version.starts_with("FFmpeg unavailable")
-                                {
-                                    GREEN
-                                } else {
-                                    YELLOW
-                                },
-                            )))
-                            .child(div().flex_1().min_w_0().child(self.version.clone())),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                    ),
-            )
+            .child(self.ffmpeg_sidebar(cx))
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> Div {

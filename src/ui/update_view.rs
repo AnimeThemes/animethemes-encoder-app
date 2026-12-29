@@ -26,6 +26,9 @@ impl EncoderApp {
         .detach();
     }
     pub(super) fn install_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        if self.ffmpeg_downloading {
+            return;
+        }
         if self.queue.active() > 0 || self.queue.jobs.iter().any(|j| j.status == Status::Queued) {
             self.notify("Finish or stop queued encodes before restarting.", true, cx);
             return;

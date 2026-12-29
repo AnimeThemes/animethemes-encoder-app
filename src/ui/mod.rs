@@ -16,6 +16,7 @@ mod actions;
 mod components;
 mod edit_view;
 mod encode_view;
+mod ffmpeg_view;
 mod form;
 mod layout;
 mod notification_view;
@@ -83,7 +84,9 @@ pub struct EncoderApp {
     preview_filters: bool,
     queue: Queue,
     tools: Tools,
-    version: String,
+    ffmpeg_version: Option<Result<encoder::ToolVersion, String>>,
+    ffmpeg_downloading: bool,
+    ffmpeg_download: Option<encoder::PreparedFfmpeg>,
     update: Option<crate::updater::Update>,
     updating: bool,
     presets: model::PresetLibrary,
@@ -116,7 +119,7 @@ impl EncoderApp {
         cx.spawn(async move |view, cx| {
             let result = version_task.await;
             let _ = view.update(cx, |this, cx| {
-                this.version = result.unwrap_or_else(|error| format!("FFmpeg unavailable: {error}"));
+                this.ffmpeg_version = Some(result.map_err(|error| format!("{error:#}")));
                 cx.notify();
             });
         })
@@ -151,7 +154,9 @@ impl EncoderApp {
             preview_filters: true,
             queue,
             tools,
-            version: "Detecting FFmpeg…".into(),
+            ffmpeg_version: None,
+            ffmpeg_downloading: false,
+            ffmpeg_download: None,
             update: None,
             updating: false,
             presets,

@@ -118,6 +118,10 @@ impl Queue {
         }
     }
 
+    pub fn set_tools(&mut self, tools: Tools) {
+        self.tools = tools;
+    }
+
     pub fn add(&mut self, encodes: Vec<Encode>, queued: bool) -> Result<usize> {
         let mut outputs: HashSet<_> = self
             .jobs

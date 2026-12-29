@@ -5,7 +5,7 @@ package=$2
 pid=$3
 while kill -0 "$pid" 2>/dev/null; do sleep 1; done
 backup=$(mktemp -d "$root/../.animethemes-backup-XXXXXX")
-files="animethemes-encoder ffmpeg/bin/ffmpeg ffmpeg/bin/ffprobe ffmpeg/LICENSE ffmpeg/README.txt FFMPEG-BUILD.txt README.md LICENSE"
+files="animethemes-encoder README.md LICENSE"
 for f in $files; do
     test -f "$package/$f"
     mkdir -p "$(dirname "$backup/$f")"

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Wait-Process -Id $AppPid -ErrorAction SilentlyContinue
 $backup = Join-Path (Split-Path -Parent $Root) ('.animethemes-backup-' + [guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $backup | Out-Null
-$files = @('animethemes-encoder.exe','ffmpeg/bin/ffmpeg.exe','ffmpeg/bin/ffprobe.exe','ffmpeg/LICENSE','ffmpeg/README.txt','FFMPEG-BUILD.txt','README.md','LICENSE')
+$files = @('animethemes-encoder.exe','README.md','LICENSE')
 $modified = @()
 try {
     foreach ($file in $files) {
