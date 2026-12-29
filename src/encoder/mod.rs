@@ -1,5 +1,5 @@
 mod preview;
-pub use preview::{frame, frame_times};
+pub use preview::{frame, frame_times, thumbnail};
 mod playback;
 pub use playback::{Playback, PlaybackEvent, PreviewAudio};
 mod arguments;

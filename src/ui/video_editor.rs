@@ -6,6 +6,8 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue}
 use super::*;
 
 mod sequences;
+mod shortcuts;
+mod thumbnails;
 mod timeline;
 mod waveform;
 
@@ -80,6 +82,20 @@ fn milliseconds(time: f64) -> f64 {
     (time * 1000.).round() / 1000.
 }
 
+fn adjacent_frame(times: &[f64], position: f64, forward: bool) -> Option<f64> {
+    let index = if forward {
+        times.partition_point(|time| *time <= position + 0.0005)
+    } else {
+        times.partition_point(|time| *time < position - 0.0005).checked_sub(1)?
+    };
+    times.get(index).copied()
+}
+
+fn frame_at(times: &[f64], position: f64) -> Option<f64> {
+    let next = times.partition_point(|time| *time <= position + 0.0005);
+    next.checked_sub(1).map(|index| times[index])
+}
+
 /// Whether a job's source can still be opened in the video editor.
 pub(super) fn available(source: &Source) -> bool {
     source.media.duration().is_some() && source.path.is_file()
@@ -99,6 +115,7 @@ enum Target {
 }
 
 pub(super) struct VideoEditor {
+    focus: FocusHandle,
     source: Source,
     target: Target,
     start: f64,
@@ -126,6 +143,7 @@ pub(super) struct VideoEditor {
     playback: Option<encoder::Playback>,
     resume_after_seek: bool,
     picture: Option<Arc<RenderImage>>,
+    thumbnails: thumbnails::Thumbnails,
     generation: u64,
     loading: bool,
     error: Option<String>,
@@ -199,6 +217,7 @@ impl VideoEditor {
         if let Some(image) = self.picture.take() {
             cx.drop_image(image, None);
         }
+        self.thumbnails.release(cx);
     }
 }
 
@@ -301,11 +320,7 @@ impl EncoderApp {
             if let SliderEvent::Change(SliderValue::Single(value)) | SliderEvent::Release(SliderValue::Single(value)) =
                 event
             {
-                this.preview_volume = *value / 100.;
-                if let Some(playback) = this.video_editor.as_ref().and_then(|editor| editor.playback.as_ref()) {
-                    playback.set_volume(this.preview_volume);
-                }
-                cx.notify();
+                this.set_preview_volume(*value, cx);
             }
         });
         let mut subscriptions = vec![volume_subscription];
@@ -314,7 +329,7 @@ impl EncoderApp {
                 cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
                         if this.commit_selection(window, cx) {
-                            window.blur(cx);
+                            this.focus_player(window, cx);
                         }
                     }
                     InputEvent::Blur => {
@@ -346,7 +361,7 @@ impl EncoderApp {
                         }
                         InputEvent::PressEnter { .. } => {
                             if this.commit_timestamp(timestamp, window, cx) {
-                                window.blur(cx);
+                                this.focus_player(window, cx);
                             }
                         }
                         InputEvent::Blur => {
@@ -362,6 +377,7 @@ impl EncoderApp {
         }
         let waveform_stop = Arc::new(AtomicBool::new(false));
         self.video_editor = Some(VideoEditor {
+            focus: cx.focus_handle(),
             source: source.clone(),
             target,
             start,
@@ -387,6 +403,7 @@ impl EncoderApp {
             playback: None,
             resume_after_seek: false,
             picture: None,
+            thumbnails: thumbnails::Thumbnails::default(),
             generation: 0,
             loading: true,
             error: None,
@@ -394,6 +411,7 @@ impl EncoderApp {
         });
         self.page = Page::VideoEditor;
         self.notice = None;
+        self.focus_player(window, cx);
         self.preview_at(start, window, cx);
         let editor_id = self.video_editor.as_ref().unwrap().id();
         let tools = self.tools.clone();
@@ -445,17 +463,11 @@ impl EncoderApp {
         let generation = editor.generation;
         let editor_id = editor.id();
         let source = editor.source.clone();
-        let time = editor
-            .times
-            .iter()
-            .rev()
-            .copied()
-            .find(|time| *time <= position + 0.0005)
-            .unwrap_or_else(|| {
-                position
-                    .min(source.media.duration().unwrap_or(position) - 0.001)
-                    .max(0.)
-            });
+        let time = frame_at(&editor.times, position).unwrap_or_else(|| {
+            position
+                .min(source.media.duration().unwrap_or(position) - 0.001)
+                .max(0.)
+        });
         let tools = self.tools.clone();
         let task = cx
             .background_executor()
@@ -671,7 +683,7 @@ impl EncoderApp {
         if editor.dirty[timestamp.index()] {
             self.commit_timestamp(timestamp, window, cx);
         }
-        window.blur(cx);
+        self.focus_player(window, cx);
     }
 
     fn change_timestamp(&mut self, timestamp: Timestamp, position: f64, window: &mut Window, cx: &mut Context<Self>) {
@@ -700,12 +712,7 @@ impl EncoderApp {
         let Some(editor) = self.video_editor.as_mut() else {
             return;
         };
-        let current = editor.time(timestamp);
-        let next = if forward {
-            editor.times.iter().copied().find(|t| *t > current + 0.0005)
-        } else {
-            editor.times.iter().rev().copied().find(|t| *t < current - 0.0005)
-        };
+        let next = adjacent_frame(&editor.times, editor.time(timestamp), forward);
         let Some(next) = next else { return };
         self.change_timestamp(timestamp, next, window, cx);
     }
@@ -862,6 +869,8 @@ impl EncoderApp {
                 .child(timestamp_controls(timestamp, cx))
         };
         div()
+            .track_focus(&e.focus)
+            .capture_key_down(cx.listener(Self::video_shortcut))
             .flex()
             .flex_col()
             .gap_4()
@@ -938,6 +947,7 @@ impl EncoderApp {
                         )
                     })
                     .child(div().flex_1())
+                    .child(self.shortcuts_button(cx))
                     .child(label("Volume"))
                     .child(
                         div()
@@ -976,6 +986,7 @@ impl EncoderApp {
                 el.child(div().text_color(rgb(RED)).text_sm().child(error))
             })
             .child(self.waveform_view(cx))
+            .when_some(self.editor_sequences(cx), |el, sequences| el.child(sequences))
             .child(
                 div()
                     .flex()
@@ -995,6 +1006,5 @@ impl EncoderApp {
                         )))
                     }),
             )
-            .when_some(self.editor_sequences(cx), |el, sequences| el.child(sequences))
     }
 }

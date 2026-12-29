@@ -62,6 +62,8 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let first_frame = super::frame(&tools, &source, times[0])?;
     let next_frame = super::frame(&tools, &source, times[1])?;
     assert_ne!(first_frame.as_bytes(0), next_frame.as_bytes(0));
+    let thumbnail = super::thumbnail(&tools, &source, times[24])?;
+    assert_eq!(thumbnail.as_bytes(0).unwrap().len(), 176 * 99 * 4);
 
     let playback = super::Playback::start(tools.clone(), source.clone(), 1.0, 0.0, Default::default());
     let mut frames = Vec::new();

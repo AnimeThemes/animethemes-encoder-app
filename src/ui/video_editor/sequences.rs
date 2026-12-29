@@ -1,3 +1,5 @@
+use gpui_kit::component::button::ButtonCustomVariant;
+
 use super::*;
 
 impl EncoderApp {
@@ -147,10 +149,11 @@ impl EncoderApp {
                     .child(div().flex_1().child(label("Output name")))
                     .child(div().w(px(100.)).child(label("Start")))
                     .child(div().w(px(100.)).child(label("End")))
-                    .child(div().w(px(140.))),
+                    .child(div().w(px(56.))),
             )
             .children(sequences.iter().enumerate().map(|(index, sequence)| {
                 let id = sequence.name.entity_id();
+                let focus = sequence.name.focus_handle(cx);
                 let active = id == current;
                 let start = if active {
                     editor.start
@@ -177,6 +180,11 @@ impl EncoderApp {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                                if focus.is_focused(window) {
+                                    this.focus_player(window, cx);
+                                }
+                            }))
                             .child(Input::new(&sequence.name).small())
                             .when(read(&sequence.name, cx).trim().is_empty(), |el| {
                                 el.child(label(draft.output_name(index, cx)))
@@ -196,7 +204,7 @@ impl EncoderApp {
                     )
                     .child(
                         div()
-                            .w(px(140.))
+                            .w(px(56.))
                             .flex_shrink_0()
                             .flex()
                             .justify_end()
@@ -210,10 +218,17 @@ impl EncoderApp {
                                     })),
                             )
                             .child(
-                                button("delete-editor-sequence", "Delete")
+                                Button::new("delete-editor-sequence")
+                                    .icon(gpui_kit::assets::IconName::Trash)
+                                    .tooltip("Delete sequence")
+                                    .accessibility_label("Delete sequence")
                                     .small()
-                                    .danger()
-                                    .outline()
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .foreground(rgb(RED).into())
+                                            .hover(rgb(RED_BG).into())
+                                            .active(rgb(RED_BG).into()),
+                                    )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.delete_editor_sequence(id, window, cx)
                                     })),

@@ -43,7 +43,19 @@ pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
 }
 
 pub fn frame(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImage>> {
-    let output = command(&tools.ffmpeg)
+    decode_frame(tools, source, time, "960:540", false)
+}
+
+pub fn thumbnail(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImage>> {
+    decode_frame(tools, source, time, "176:99", true)
+}
+
+fn decode_frame(tools: &Tools, source: &Source, time: f64, size: &str, thumbnail: bool) -> Result<Arc<RenderImage>> {
+    let mut process = command(&tools.ffmpeg);
+    if thumbnail {
+        process.args(["-threads", "2", "-filter_threads", "1"]);
+    }
+    let output = process
         .args([
             "-hide_banner",
             "-loglevel",
@@ -59,7 +71,7 @@ pub fn frame(tools: &Tools, source: &Source, time: f64) -> Result<Arc<RenderImag
             "-frames:v",
             "1",
             "-vf",
-            "scale=960:540:force_original_aspect_ratio=decrease",
+            &format!("scale={size}:force_original_aspect_ratio=decrease"),
             "-f",
             "image2pipe",
             "-vcodec",

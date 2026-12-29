@@ -609,7 +609,7 @@ impl EncoderApp {
                 .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                     if focus.is_focused(window) {
                         this.commit_selection(window, cx);
-                        window.blur(cx);
+                        this.focus_player(window, cx);
                     }
                 }))
                 .child(Input::new(field).small().aria_label(title))

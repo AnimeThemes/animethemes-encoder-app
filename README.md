@@ -31,6 +31,8 @@ Selecting a source video opens it in the video editor. Use the **Video editor** 
 
 A single slider holds the start, position, and end. The **Pointer** button chooses whether the position can leave the selected area; when it is locked, seeking and playback stay between the start and end.
 
+Move the pointer across the timeline to preview frames without seeking. Open **Keyboard shortcuts** in the player to see the controls. Space or K plays or pauses, Left and Right seek five seconds, Up and Down change volume by five percentage points, and comma and period step one frame.
+
 The audio waveform shows the selected area by default and can be zoomed. Drag over it to select a part and apply **Fade in**, **Fade out**, or **Mute**, then drag the part or its edges, or enter its times, to adjust it. Outside each part the volume is unchanged. Scroll over the waveform to zoom and drag with the middle mouse button to move it. The effects are added to the sequence's audio filters when it is encoded or exported.
 
 The player applies these effects and the sequence's **Audio filters**. Use the **Audio** button to compare them with the original audio. Loudness normalization is only applied when encoding. Use **View** on a completed encode in the queue to watch the result, with its waveform, in the application.
