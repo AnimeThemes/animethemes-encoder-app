@@ -65,7 +65,7 @@ From the project root:
 ./scripts/package-windows.ps1
 ```
 
-The script creates `dist/AnimeThemes-Encoder-windows-x64.zip` with the release executable, license, and README. The in-app Windows x64 download uses the pinned build from the [Gyan.dev releases](https://github.com/GyanD/codexffmpeg/releases) and installs its license and build details with the tools. To change the recommended FFmpeg build, update the version, URL, and checksum in `ffmpeg.json` and release a new application version.
+The script creates `dist/AnimeThemes-Encoder-windows-x64.zip` with the release executable, license, and README in an `AnimeThemes-Encoder` folder. The Windows updater renames legacy versioned folders when that name is available. The in-app Windows x64 download uses the pinned build from the [Gyan.dev releases](https://github.com/GyanD/codexffmpeg/releases) and installs its license and build details with the tools. To change the recommended FFmpeg build, update the version, URL, and checksum in `ffmpeg.json` and release a new application version.
 
 ## Project structure
 

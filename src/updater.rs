@@ -29,9 +29,9 @@ pub struct Update {
 }
 
 pub struct PreparedUpdate {
-    pub stage: PathBuf,
-    pub package: PathBuf,
-    pub root: PathBuf,
+    stage: tempfile::TempDir,
+    package: PathBuf,
+    root: PathBuf,
 }
 
 fn asset_name() -> String {
@@ -139,17 +139,14 @@ pub fn prepare(update: Update) -> Result<PreparedUpdate> {
     for name in ["README.md", "LICENSE"] {
         ensure!(package.join(name).is_file(), "Missing {name} in the update.");
     }
-    Ok(PreparedUpdate {
-        stage: stage.keep(),
-        package,
-        root,
-    })
+    Ok(PreparedUpdate { stage, package, root })
 }
 
 pub fn install(update: PreparedUpdate) -> Result<()> {
+    let parent = update.root.parent().context("Missing application parent.")?;
     #[cfg(windows)]
     {
-        let script = update.stage.join("apply.ps1");
+        let script = update.stage.path().join("apply.ps1");
         fs::write(&script, include_str!("../scripts/apply-update.ps1"))?;
         command("powershell.exe")
             .args([
@@ -163,23 +160,27 @@ pub fn install(update: PreparedUpdate) -> Result<()> {
             ])
             .arg(script)
             .arg("-Root")
-            .arg(update.root)
+            .arg(&update.root)
             .arg("-Package")
-            .arg(update.package)
+            .arg(&update.package)
             .arg("-AppPid")
             .arg(std::process::id().to_string())
+            .current_dir(parent)
             .spawn()?;
     }
     #[cfg(unix)]
     {
-        let script = update.stage.join("apply.sh");
+        let script = update.stage.path().join("apply.sh");
         fs::write(&script, include_str!("../scripts/apply-update.sh"))?;
         command("sh")
             .arg(script)
-            .arg(update.root)
-            .arg(update.package)
+            .arg(&update.root)
+            .arg(&update.package)
             .arg(std::process::id().to_string())
+            .current_dir(parent)
             .spawn()?;
     }
+    // The installer owns the staging directory once it has been launched.
+    let _ = update.stage.keep();
     Ok(())
 }

@@ -5,12 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw
-$version = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-if (!$version) {
-    throw 'Could not determine the application version.'
-}
-$package = Join-Path $dist "AnimeThemes-Encoder-$version-windows-x64"
+$package = Join-Path $dist 'AnimeThemes-Encoder'
 
 function Invoke-Checked {
     param([string]$Program, [string[]]$Arguments)
