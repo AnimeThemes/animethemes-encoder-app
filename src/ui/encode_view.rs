@@ -88,13 +88,17 @@ impl EncoderApp {
                         ),
                     )
                     .child(
-                        button(("source-remove", index), "×")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.form.remove_source(index);
-                                cx.notify();
-                            })),
+                        destructive_icon(
+                            ("source-remove", index),
+                            gpui_kit::assets::IconName::X,
+                            "Remove source video",
+                            cx,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.form.remove_source(index);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -180,12 +184,14 @@ impl EncoderApp {
                             .text_color(rgb(ACCENT))
                             .child(title),
                     )
-                    .child(button("remove-sequence", "×").small().ghost().on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.form.remove_sequence(source_index, sequence_index);
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        destructive_icon("remove-sequence", gpui_kit::assets::IconName::X, "Remove sequence", cx)
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.form.remove_sequence(source_index, sequence_index);
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()

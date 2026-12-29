@@ -59,13 +59,24 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let times = super::frame_times(&tools, &source)?;
     assert!(times.len() > 60);
     assert!(times.windows(2).all(|frames| frames[0] < frames[1]));
-    let first_frame = super::frame(&tools, &source, times[0], "", false)?;
-    let next_frame = super::frame(&tools, &source, times[1], "", false)?;
+    let first_frame = super::frame(&tools, &source, times[0], "", false, Default::default())?;
+    let next_frame = super::frame(&tools, &source, times[1], "", false, Default::default())?;
     assert_ne!(first_frame.image.as_bytes(0), next_frame.image.as_bytes(0));
     let thumbnail = super::thumbnail(&tools, &source, times[24])?;
     assert_eq!(thumbnail.as_bytes(0).unwrap().len(), 176 * 99 * 4);
 
-    let playback = super::Playback::start(tools.clone(), source.clone(), 1.0, 0.0, Default::default());
+    let playback = super::Playback::start(
+        tools.clone(),
+        source.clone(),
+        1.0,
+        0.0,
+        super::PreviewEffects {
+            video: "unsharp".into(),
+            compare: true,
+            size: super::PreviewSize::for_view(1920., 1080., true),
+            ..Default::default()
+        },
+    );
     let mut frames = Vec::new();
     while frames.len() < 3 {
         match playback.events.recv_timeout(Duration::from_secs(10))? {
@@ -78,6 +89,9 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
         }
     }
     assert_eq!(frames[0].0, 1.0);
+    assert!(frames[0].1.paired);
+    assert_eq!(i32::from(frames[0].1.image.size(0).width), 3840);
+    assert_eq!(i32::from(frames[0].1.image.size(0).height), 1080);
     assert!(frames[2].0 > frames[0].0);
     assert_ne!(frames[0].1.image.as_bytes(0), frames[2].1.image.as_bytes(0));
     playback.set_volume(0.0);
@@ -519,7 +533,7 @@ fn video_regions_apply_to_the_selected_frames_and_round_trip_through_txt() -> Re
             1.,
             0.,
         );
-        let comparison = super::frame(&tools, &source, 2.5, &effects, true)?;
+        let comparison = super::frame(&tools, &source, 2.5, &effects, true, Default::default())?;
         assert!(comparison.paired);
         assert_eq!(i32::from(comparison.image.size(0).width), 1920);
         let pixels = comparison.image.as_bytes(0).unwrap();
@@ -538,7 +552,11 @@ fn video_regions_apply_to_the_selected_frames_and_round_trip_through_txt() -> Re
             1.,
             0.,
         );
-        assert!(super::frame(&tools, &source, 3.5, &effects, true)?.paired);
+        let size = super::PreviewSize::for_view(1920., 1080., false);
+        let enlarged = super::frame(&tools, &source, 3.5, &effects, true, size)?;
+        assert!(enlarged.paired);
+        assert_eq!(i32::from(enlarged.image.size(0).width), 3840);
+        assert!(i32::from(enlarged.image.size(0).height) >= 1080);
 
         let original = &encodes[0];
         let arguments = super::arguments::video_args(original, 2, &original.output);

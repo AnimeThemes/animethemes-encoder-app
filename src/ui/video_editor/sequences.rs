@@ -1,4 +1,4 @@
-use gpui_kit::component::button::ButtonCustomVariant;
+use gpui_kit::assets::IconName;
 
 use super::*;
 
@@ -73,6 +73,7 @@ impl EncoderApp {
         editor.sync_video_selection(window, cx);
         editor.sync_range(window, cx);
         let start = editor.start;
+        self.focus_player(window, cx);
         self.seek_to(start, window, cx);
     }
 
@@ -126,6 +127,42 @@ impl EncoderApp {
         }
     }
 
+    pub(super) fn editor_heading(&self, cx: &App) -> Div {
+        let editor = self.video_editor.as_ref().unwrap();
+        let source_name = filename(&editor.source.path);
+        let output = match editor.target {
+            Target::Sequence { source, id } => {
+                let draft = &self.form.sources[source];
+                draft
+                    .sequences
+                    .iter()
+                    .position(|sequence| sequence.name.entity_id() == id)
+                    .map(|index| draft.output_name(index, cx))
+            }
+            Target::Job => self.edit.as_ref().map(|edit| {
+                let name = read(&edit.name, cx);
+                let name = name.trim();
+                if name.is_empty() {
+                    edit.original.base_name.clone()
+                } else {
+                    name.to_owned()
+                }
+            }),
+            Target::Result => None,
+        };
+        if let Some(name) = output {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(heading(format!("Editing {name}")).truncate())
+                .child(label(source_name).truncate())
+        } else {
+            heading(source_name).truncate()
+        }
+    }
+
     pub(super) fn editor_sequences(&self, cx: &mut Context<Self>) -> Option<Div> {
         let editor = self.video_editor.as_ref()?;
         let Target::Sequence { source, id: current } = editor.target else {
@@ -152,6 +189,7 @@ impl EncoderApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_2()
                     .child(div().flex_1().child(label("Output name")))
                     .child(div().w(px(100.)).child(label("Start")))
                     .child(div().w(px(100.)).child(label("End")))
@@ -176,9 +214,15 @@ impl EncoderApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_2()
                     .py_2()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .map(|row| {
+                        if active {
+                            row.rounded_md().border_1().border_color(rgb(ACCENT))
+                        } else {
+                            row.border_t_1().border_color(rgb(BORDER))
+                        }
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -200,13 +244,13 @@ impl EncoderApp {
                         div()
                             .w(px(100.))
                             .flex_shrink_0()
-                            .child(label(model::sequence_time(start))),
+                            .child(label(model::sequence_time(start)).when(active, |el| el.text_color(rgb(ACCENT)))),
                     )
                     .child(
                         div()
                             .w(px(100.))
                             .flex_shrink_0()
-                            .child(label(model::sequence_time(end))),
+                            .child(label(model::sequence_time(end)).when(active, |el| el.text_color(rgb(ACCENT)))),
                     )
                     .child(
                         div()
@@ -215,26 +259,24 @@ impl EncoderApp {
                             .flex()
                             .justify_end()
                             .gap_1()
+                            .when(active, |el| {
+                                el.child(
+                                    div()
+                                        .size(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon("check", ACCENT)),
+                                )
+                            })
+                            .when(!active, |el| {
+                                el.child(edit_button("edit-editor-sequence", "Edit sequence").on_click(
+                                    cx.listener(move |this, _, window, cx| this.edit_editor_sequence(id, window, cx)),
+                                ))
+                            })
                             .child(
-                                edit_button("edit-editor-sequence", if active { "Editing" } else { "Edit" })
-                                    .selected(active)
-                                    .disabled(active)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_editor_sequence(id, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("delete-editor-sequence")
-                                    .icon(gpui_kit::assets::IconName::Trash)
-                                    .tooltip("Delete sequence")
-                                    .accessibility_label("Delete sequence")
+                                destructive_icon("delete-editor-sequence", IconName::Trash, "Delete sequence", cx)
                                     .small()
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .foreground(rgb(RED).into())
-                                            .hover(rgb(RED_BG).into())
-                                            .active(rgb(RED_BG).into()),
-                                    )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.delete_editor_sequence(id, window, cx)
                                     })),

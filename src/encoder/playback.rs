@@ -12,12 +12,10 @@ use image::{Frame, RgbaImage};
 use rodio::{OutputStream, OutputStreamBuilder, Sink};
 
 use super::Tools;
-use super::preview::{PreviewFrame, preview_graph};
+use super::preview::{PreviewFrame, PreviewSize, preview_graph};
 use super::tools::command;
 use crate::model::{AudioRegion, Source, audio_gain};
 
-const WIDTH: u32 = 640;
-const HEIGHT: u32 = 360;
 const FPS: f64 = 30.0;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
@@ -33,6 +31,7 @@ pub struct PreviewEffects {
     /// Timed video filters based on the playback clock.
     pub video: String,
     pub compare: bool,
+    pub size: PreviewSize,
 }
 
 type Regions = Arc<Mutex<Arc<[AudioRegion]>>>;
@@ -51,13 +50,13 @@ pub struct Playback {
 }
 
 impl Playback {
-    pub fn start(tools: Tools, source: Source, start: f64, volume: f32, effects: PreviewEffects) -> Self {
+    pub fn start(tools: Tools, source: Source, start: f64, volume: f32, mut effects: PreviewEffects) -> Self {
         let (sender, events) = mpsc::sync_channel(3);
         let stopped = Arc::new(AtomicBool::new(false));
         let gain = Arc::new(AtomicU32::new(volume.to_bits()));
         let worker_stop = stopped.clone();
         let worker_gain = gain.clone();
-        let regions: Regions = Arc::new(Mutex::new(effects.regions.into()));
+        let regions: Regions = Arc::new(Mutex::new(std::mem::take(&mut effects.regions).into()));
         let worker_regions = regions.clone();
         thread::spawn(move || {
             let result = play(
@@ -67,9 +66,7 @@ impl Playback {
                 &worker_stop,
                 &worker_gain,
                 &worker_regions,
-                &audio_filter(&effects.audio, start - effects.audio_origin),
-                &effects.video,
-                effects.compare,
+                &effects,
                 &sender,
             );
             let _ = sender.send(PlaybackEvent::Finished(result));
@@ -263,18 +260,13 @@ fn play(
     stopped: &Arc<AtomicBool>,
     volume: &AtomicU32,
     regions: &Regions,
-    audio_filter: &str,
-    video_filter: &str,
-    compare: bool,
+    effects: &PreviewEffects,
     sender: &SyncSender<PlaybackEvent>,
 ) -> Result<()> {
     let mut command = input(tools, source, start);
-    let paired = compare && !video_filter.is_empty();
-    let graph = preview_graph(
-        video_filter,
-        "fps=30,scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1",
-        paired,
-    );
+    let paired = effects.compare && !effects.video.is_empty();
+    let fit = format!("fps={FPS},{}", effects.size.fit(true));
+    let graph = preview_graph(&effects.video, &fit, paired);
     command.args([
         "-map",
         &format!("0:{}", source.video),
@@ -292,7 +284,8 @@ fn play(
         "pipe:1",
     ]);
     let mut video = Decoder::spawn(command)?;
-    let audio = match Audio::open(tools, source, start, stopped.clone(), regions.clone(), audio_filter) {
+    let audio_filter = audio_filter(&effects.audio, start - effects.audio_origin);
+    let audio = match Audio::open(tools, source, start, stopped.clone(), regions.clone(), &audio_filter) {
         Ok(audio) => Some(audio),
         Err(error) => {
             let _ = sender.send(PlaybackEvent::Warning(error.to_string()));
@@ -301,9 +294,10 @@ fn play(
     };
     let mut clock = None;
     let mut index = 0u64;
-    let width = if paired { WIDTH * 2 } else { WIDTH };
+    let width = effects.size.width * if paired { 2 } else { 1 };
+    let height = effects.size.height;
     while !stopped.load(Ordering::Relaxed) {
-        let mut pixels = vec![0; (width * HEIGHT * 4) as usize];
+        let mut pixels = vec![0; (width * height * 4) as usize];
         match video.stdout.read_exact(&mut pixels) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
@@ -333,7 +327,7 @@ fn play(
             );
         }
 
-        let image = RgbaImage::from_raw(width, HEIGHT, pixels).unwrap();
+        let image = RgbaImage::from_raw(width, height, pixels).unwrap();
         let frame = Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(image)]));
         let picture = PreviewFrame { image: frame, paired };
         if let Err(TrySendError::Disconnected(_)) = sender.try_send(PlaybackEvent::Frame(start + offset, picture)) {

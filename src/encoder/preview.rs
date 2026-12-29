@@ -14,6 +14,44 @@ pub struct PreviewFrame {
     pub paired: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSize {
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+impl Default for PreviewSize {
+    fn default() -> Self {
+        Self {
+            width: 960,
+            height: 540,
+        }
+    }
+}
+
+impl PreviewSize {
+    pub fn for_view(width: f32, height: f32, playing: bool) -> Self {
+        let (limit_width, limit_height) = if playing { (1920., 1080.) } else { (3840., 2160.) };
+        // Use a small set of sizes so a few pixels of window movement do not restart playback.
+        let bucket = |value: f32| (value / 64.).ceil() * 64.;
+        Self {
+            width: bucket(width).clamp(960., limit_width) as u32,
+            height: bucket(height).clamp(540., limit_height) as u32,
+        }
+    }
+
+    pub(super) fn fit(self, pad: bool) -> String {
+        let Self { width, height } = self;
+        let scale =
+            format!("scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos");
+        if pad {
+            format!("{scale},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+        } else {
+            scale
+        }
+    }
+}
+
 /// Decode both sides of a comparison from the same input frames. The sides
 /// share a raster so the player can reveal either half without seeking.
 pub(super) fn preview_graph(effects: &str, fit: &str, compare: bool) -> String {
@@ -61,14 +99,16 @@ pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
     Ok(times)
 }
 
-pub fn frame(tools: &Tools, source: &Source, time: f64, effects: &str, compare: bool) -> Result<PreviewFrame> {
+pub fn frame(
+    tools: &Tools,
+    source: &Source,
+    time: f64,
+    effects: &str,
+    compare: bool,
+    size: PreviewSize,
+) -> Result<PreviewFrame> {
     let paired = compare && !effects.is_empty();
-    let fit = if paired {
-        "scale=960:540:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1"
-    } else {
-        "scale=960:540:force_original_aspect_ratio=decrease"
-    };
-    let graph = preview_graph(effects, fit, paired);
+    let graph = preview_graph(effects, &size.fit(paired), paired);
     let image = decode_frame(tools, source, time, &graph, false)?;
     Ok(PreviewFrame { image, paired })
 }

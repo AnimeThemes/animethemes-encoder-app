@@ -354,7 +354,10 @@ impl EncoderApp {
                 this.set_preview_volume(*value, cx);
             }
         });
-        let mut subscriptions = vec![volume_subscription];
+        let mut subscriptions = vec![
+            volume_subscription,
+            cx.observe_window_bounds(window, |this, window, cx| this.schedule_player_resolution(window, cx)),
+        ];
         for input in &selection_fields {
             subscriptions.push(
                 cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -515,6 +518,7 @@ impl EncoderApp {
             editor.resume_after_seek = false;
             editor.generation += 1;
             editor.loading = false;
+            self.refresh_player_resolution(window, cx);
             cx.notify();
             return;
         }
@@ -544,6 +548,10 @@ impl EncoderApp {
     }
 
     fn start_playback(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_editor.is_none() {
+            return;
+        }
+        let size = self.player_resolution(window, true);
         let filters = self.editor_filters(cx);
         let variant = self.preview_variant(cx);
         let Some(editor) = self.video_editor.as_mut() else {
@@ -552,6 +560,7 @@ impl EncoderApp {
         editor.playback.take();
         editor.resume_after_seek = false;
         editor.position(position, true, window, cx);
+        editor.player.preview_size = size;
         let filters = if editor.filtered { filters } else { String::new() };
         editor.playback = Some(encoder::Playback::start(
             self.tools.clone(),
@@ -564,6 +573,7 @@ impl EncoderApp {
                 audio_origin: editor.source.filter_origin(editor.start),
                 video: encoder::join_preview_filters(&editor.playback_effects(position), &variant),
                 compare: editor.player.compare,
+                size,
             },
         ));
         editor.generation += 1;
@@ -821,7 +831,11 @@ impl EncoderApp {
                 editor.sync_video_selection(window, cx);
                 self.seek_to(anchor, window, cx);
             }
-            Some(Drag::Filmstrip { .. } | Drag::Comparison | Drag::PlayerResize { .. }) => cx.notify(),
+            Some(Drag::PlayerResize { .. }) => {
+                self.refresh_player_resolution(window, cx);
+                cx.notify();
+            }
+            Some(Drag::Filmstrip { .. } | Drag::Comparison) => cx.notify(),
             None => {}
         }
     }
@@ -894,7 +908,7 @@ impl EncoderApp {
             .flex()
             .flex_col()
             .gap_4()
-            .child(heading(filename(&e.source.path)))
+            .child(self.editor_heading(cx))
             .child(
                 div()
                     .flex()
@@ -1023,8 +1037,6 @@ impl EncoderApp {
                 )
             })
             .child(div().flex_1())
-            .child(self.player_buttons(cx))
-            .child(self.shortcuts_button(cx))
             .child(label("Volume"))
             .child(
                 div()
@@ -1038,6 +1050,8 @@ impl EncoderApp {
                     .flex_shrink_0()
                     .child(label(format!("{:.0}%", self.preview_volume * 100.))),
             )
+            .child(self.player_buttons(cx))
+            .child(self.shortcuts_button(cx))
     }
 
     fn player_timeline(&self, cx: &mut Context<Self>) -> Div {

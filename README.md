@@ -4,6 +4,9 @@ A native Rust desktop application built with [GPUI Kit](https://gpui-kit.com/) f
 
 Based on the workflows in the [AnimeThemes Batch Encoder](https://github.com/AnimeThemes/animethemes-batch-encoder-ts).
 
+> [!WARNING]
+> This tool is AI generated to support complex features and speed up a non-critical workflow. If you prefer not to use it, a [hand-written CLI tool](https://github.com/AnimeThemes/animethemes-batch-encoder-ts) is available with fewer features.
+
 ## Download and run
 
 Download the Windows x64 ZIP from the release page, extract the entire archive, then open `animethemes-encoder.exe`.

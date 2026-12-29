@@ -1,3 +1,6 @@
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::ButtonCustomVariant;
+
 use super::*;
 
 pub(super) fn filename(path: &Path) -> String {
@@ -67,13 +70,22 @@ pub(super) fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -
     Button::new(id).label(title)
 }
 
+pub(super) fn icon_button(id: impl Into<ElementId>, glyph: IconName, title: &'static str) -> Button {
+    Button::new(id).icon(glyph).tooltip(title).accessibility_label(title)
+}
+
+pub(super) fn destructive_icon(id: impl Into<ElementId>, glyph: IconName, title: &'static str, cx: &App) -> Button {
+    icon_button(id, glyph, title).custom(
+        ButtonCustomVariant::new(cx)
+            .foreground(rgb(RED).into())
+            .hover(rgb(RED_BG).into())
+            .active(rgb(RED_BG).into()),
+    )
+}
+
 /// Pencil button; the title is its tooltip.
 pub(super) fn edit_button(id: impl Into<ElementId>, title: &'static str) -> Button {
-    Button::new(id)
-        .icon(gpui_kit::assets::IconName::Pencil)
-        .tooltip(title)
-        .accessibility_label(title)
-        .small()
+    icon_button(id, IconName::Pencil, title).small()
 }
 
 pub(super) fn page_title(title: &str, _description: &str) -> Div {

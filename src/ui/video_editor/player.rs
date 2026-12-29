@@ -11,6 +11,8 @@ pub(super) struct Player {
     pub height: f32,
     pub fullscreen: bool,
     pub compare: bool,
+    pub(super) preview_size: encoder::PreviewSize,
+    resolution_task: Option<Task<()>>,
     divider: f32,
     pub(super) variant: Option<usize>,
 }
@@ -21,6 +23,8 @@ impl Default for Player {
             height: 380.,
             fullscreen: false,
             compare: false,
+            preview_size: Default::default(),
+            resolution_task: None,
             divider: 0.5,
             variant: None,
         }
@@ -64,6 +68,49 @@ fn paint_picture(window: &mut Window, bounds: Bounds<Pixels>, picture: &encoder:
 }
 
 impl EncoderApp {
+    pub(super) fn player_resolution(&self, window: &Window, playing: bool) -> encoder::PreviewSize {
+        let editor = self.video_editor.as_ref().unwrap();
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        let (width, height) = if editor.player.fullscreen {
+            (f32::from(viewport.width), f32::from(viewport.height) - 112.)
+        } else {
+            (
+                f32::from(viewport.width) - self.sidebar_width() - 48.,
+                editor.player.height,
+            )
+        };
+        encoder::PreviewSize::for_view(width * scale, height * scale, playing)
+    }
+
+    pub(in crate::ui) fn schedule_player_resolution(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_editor.is_none() {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_millis(120));
+        let task = cx.spawn_in(window, async move |view, cx| {
+            timer.await;
+            let _ = view.update_in(cx, |this, window, cx| this.refresh_player_resolution(window, cx));
+        });
+        self.video_editor.as_mut().unwrap().player.resolution_task = Some(task);
+    }
+
+    pub(super) fn refresh_player_resolution(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.video_editor.as_ref().filter(|editor| editor.drag.is_none()) else {
+            return;
+        };
+        let playing = editor.playback.is_some();
+        if editor.player.preview_size == self.player_resolution(window, playing) {
+            return;
+        }
+        if playing {
+            self.start_playback(editor.cursor, window, cx);
+        } else {
+            self.video_editor.as_mut().unwrap().generation += 1;
+            self.request_preview(window, cx);
+        }
+    }
+
     pub(super) fn preview_variant(&self, cx: &App) -> String {
         let Some(editor) = self
             .video_editor
@@ -97,6 +144,7 @@ impl EncoderApp {
         if window.is_fullscreen() != editor.player.fullscreen {
             window.toggle_fullscreen();
         }
+        self.schedule_player_resolution(window, cx);
         self.focus_player(window, cx);
         cx.notify();
     }

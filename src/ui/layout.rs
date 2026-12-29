@@ -3,6 +3,10 @@ use gpui_kit::assets::IconName;
 use super::*;
 
 impl EncoderApp {
+    pub(super) fn sidebar_width(&self) -> f32 {
+        if self.sidebar_collapsed { 58. } else { 210. }
+    }
+
     fn nav(
         &self,
         page: Page,
@@ -63,8 +67,9 @@ impl EncoderApp {
             .small()
             .tooltip(toggle_label)
             .accessibility_label(toggle_label)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.sidebar_collapsed = !this.sidebar_collapsed;
+                this.schedule_player_resolution(window, cx);
                 cx.notify();
             }));
         let update_label = if self.updating {
@@ -86,7 +91,7 @@ impl EncoderApp {
             update_check.label(update_label)
         };
         div()
-            .w(px(if collapsed { 58. } else { 210. }))
+            .w(px(self.sidebar_width()))
             .flex_shrink_0()
             .h_full()
             .bg(rgb(SIDEBAR))

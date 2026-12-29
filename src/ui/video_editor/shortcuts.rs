@@ -110,7 +110,6 @@ impl EncoderApp {
     pub(super) fn shortcuts_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("video-shortcuts")
             .icon(gpui_kit::assets::IconName::Keyboard)
-            .small()
             .tooltip("Keyboard shortcuts")
             .accessibility_label("Keyboard shortcuts")
             .on_click(cx.listener(|this, _, window, cx| {

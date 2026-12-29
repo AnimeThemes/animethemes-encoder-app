@@ -1,3 +1,5 @@
+use gpui_kit::assets::IconName;
+
 use super::*;
 
 const PROGRESS_WIDTH: f32 = 140.0;
@@ -50,8 +52,9 @@ impl EncoderApp {
                 Filter::Finished => job.status.finished(),
             })
             .collect::<Vec<_>>();
-        let import = button(
+        let import = icon_button(
             "import-commands",
+            IconName::Download,
             if self.importing {
                 "Importing…"
             } else {
@@ -61,8 +64,9 @@ impl EncoderApp {
         .disabled(self.importing)
         .on_click(cx.listener(|this, _, window, cx| this.import_commands(window, cx)));
 
-        let export = button(
+        let export = icon_button(
             "export-commands",
+            IconName::Upload,
             if self.exporting { "Exporting…" } else { "Export TXT" },
         )
         .disabled(self.exporting || self.queue.jobs.is_empty())
@@ -166,13 +170,21 @@ impl EncoderApp {
         } else {
             "Pause queue"
         };
-        let start = button("toggle-queue", start_label)
-            .primary()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.queue.paused = !this.queue.paused;
-                this.queue.tick();
-                cx.notify();
-            }));
+        let start = icon_button(
+            "toggle-queue",
+            if self.queue.paused {
+                IconName::Play
+            } else {
+                IconName::Pause
+            },
+            start_label,
+        )
+        .primary()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.queue.paused = !this.queue.paused;
+            this.queue.tick();
+            cx.notify();
+        }));
 
         let enqueue = button("enqueue-all", "Queue available")
             .disabled(ready == 0)
@@ -186,14 +198,17 @@ impl EncoderApp {
                 }
             }));
 
-        let stop = button("stop-all", "Stop all")
-            .danger()
-            .outline()
-            .disabled(active == 0)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.queue.stop_all();
-                cx.notify();
-            }));
+        let stop = destructive_icon(
+            "stop-all",
+            IconName::Square,
+            "Stop all active encodes and pause the queue",
+            cx,
+        )
+        .disabled(active == 0)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.queue.stop_all();
+            cx.notify();
+        }));
 
         let parallel = div()
             .flex()
@@ -311,19 +326,21 @@ impl EncoderApp {
         if status.active() {
             let paused = matches!(status, Status::Paused | Status::Resuming);
             actions = actions.child(
-                button(("pause", id), if paused { "Resume" } else { "Pause" })
-                    .small()
-                    .disabled(!matches!(status, Status::Running | Status::Paused))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.queue.toggle_pause(id);
-                        cx.notify();
-                    })),
+                icon_button(
+                    ("pause", id),
+                    if paused { IconName::Play } else { IconName::Pause },
+                    if paused { "Resume encode" } else { "Pause encode" },
+                )
+                .small()
+                .disabled(!matches!(status, Status::Running | Status::Paused))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.queue.toggle_pause(id);
+                    cx.notify();
+                })),
             );
             actions = actions.child(
-                button(("stop", id), "Stop")
+                destructive_icon(("stop", id), IconName::Square, "Stop encode", cx)
                     .small()
-                    .danger()
-                    .outline()
                     .disabled(status == Status::Stopping)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.queue.stop(id);
@@ -408,9 +425,8 @@ impl EncoderApp {
                 );
             }
             actions = actions.child(
-                button(("remove", id), "×")
+                destructive_icon(("remove", id), IconName::X, "Remove encode from queue", cx)
                     .small()
-                    .ghost()
                     .disabled(status == Status::Editing)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.queue.remove(id);

@@ -104,14 +104,18 @@ impl EncoderApp {
                 .gap_1()
                 .child(div().w(px(70.)).child(Input::new(value).small().disabled(readonly)))
                 .child(
-                    button(format!("{}-remove-{index}", list.key()), "×")
-                        .small()
-                        .ghost()
-                        .disabled(readonly || fields.len() <= 1)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            list.fields_mut(this.settings_mut(target)).remove(index);
-                            cx.notify();
-                        })),
+                    destructive_icon(
+                        format!("{}-remove-{index}", list.key()),
+                        gpui_kit::assets::IconName::X,
+                        "Remove value",
+                        cx,
+                    )
+                    .small()
+                    .disabled(readonly || fields.len() <= 1)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        list.fields_mut(this.settings_mut(target)).remove(index);
+                        cx.notify();
+                    })),
                 )
         });
         div()
@@ -259,19 +263,23 @@ impl EncoderApp {
                         )
                     })
                     .child(
-                        button(("filter-remove", index), "×")
-                            .small()
-                            .ghost()
-                            .disabled(readonly)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let settings = this.settings_mut(target);
-                                if video {
-                                    settings.filters.remove(index);
-                                } else {
-                                    settings.audio.remove(index);
-                                }
-                                cx.notify();
-                            })),
+                        destructive_icon(
+                            ("filter-remove", index),
+                            gpui_kit::assets::IconName::X,
+                            "Remove filter",
+                            cx,
+                        )
+                        .small()
+                        .disabled(readonly)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let settings = this.settings_mut(target);
+                            if video {
+                                settings.filters.remove(index);
+                            } else {
+                                settings.audio.remove(index);
+                            }
+                            cx.notify();
+                        })),
                     )
             }))
             .child(

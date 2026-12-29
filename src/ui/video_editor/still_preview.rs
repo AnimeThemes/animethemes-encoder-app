@@ -5,6 +5,7 @@ struct Request {
     time: f64,
     effects: String,
     compare: bool,
+    size: encoder::PreviewSize,
 }
 
 #[derive(Default)]
@@ -12,7 +13,7 @@ pub(super) struct StillPreview {
     pending: Option<Request>,
     running: bool,
     scrub_generation: Option<u64>,
-    last_frame: Option<(u64, f64)>,
+    last_frame: Option<(u64, f64, encoder::PreviewSize)>,
 }
 
 impl EncoderApp {
@@ -22,7 +23,7 @@ impl EncoderApp {
         editor.resume_after_seek = false;
         editor.generation += 1;
         editor.position(position, true, window, cx);
-        self.request_preview(cx);
+        self.request_preview(window, cx);
     }
 
     pub(super) fn scrub_preview(&mut self, position: f64, window: &mut Window, cx: &mut Context<Self>) {
@@ -34,26 +35,29 @@ impl EncoderApp {
         }
         let (start, end) = editor.limits();
         editor.position(position.clamp(start, end), true, window, cx);
-        self.request_preview(cx);
+        self.request_preview(window, cx);
     }
 
-    fn request_preview(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn request_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
         let variant = self.preview_variant(cx);
+        let size = self.player_resolution(window, false);
         let Some(editor) = &mut self.video_editor else { return };
         let position = editor.cursor;
         let time = frame_at(&editor.times, position).unwrap_or(position.min(editor.duration - 0.001).max(0.));
         let generation = editor.generation;
         cx.notify();
-        if editor.still_preview.last_frame == Some((generation, time)) {
+        if editor.still_preview.last_frame == Some((generation, time, size)) {
             return;
         }
         editor.loading = true;
-        editor.still_preview.last_frame = Some((generation, time));
+        editor.player.preview_size = size;
+        editor.still_preview.last_frame = Some((generation, time, size));
         editor.still_preview.pending = Some(Request {
             generation,
             time,
             effects: encoder::join_preview_filters(&editor.frame_effects(time), &variant),
             compare: editor.player.compare,
+            size,
         });
         if editor.still_preview.running {
             return;
@@ -81,9 +85,16 @@ impl EncoderApp {
                 let tools = tools.clone();
                 let generation = request.generation;
                 let result = executor
-                    .spawn(
-                        async move { encoder::frame(&tools, &source, request.time, &request.effects, request.compare) },
-                    )
+                    .spawn(async move {
+                        encoder::frame(
+                            &tools,
+                            &source,
+                            request.time,
+                            &request.effects,
+                            request.compare,
+                            request.size,
+                        )
+                    })
                     .await;
                 let _ = view.update(cx, |this, cx| {
                     let Some(editor) = this

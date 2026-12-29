@@ -254,13 +254,16 @@ impl EncoderApp {
                                     ))
                                     .when(editable, |el| {
                                         el.child(
-                                            button(("delete-preset", i), "Delete")
-                                                .small()
-                                                .danger()
-                                                .outline()
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.delete_preset(&name, window, cx)
-                                                })),
+                                            destructive_icon(
+                                                ("delete-preset", i),
+                                                gpui_kit::assets::IconName::Trash,
+                                                "Delete preset",
+                                                cx,
+                                            )
+                                            .small()
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| this.delete_preset(&name, window, cx),
+                                            )),
                                         )
                                     })
                             }),
