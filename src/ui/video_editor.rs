@@ -111,7 +111,7 @@ fn frame_at(times: &[f64], position: f64) -> Option<f64> {
 
 /// Whether a job's source can still be opened in the video editor.
 pub(super) fn available(source: &Source) -> bool {
-    source.media.duration().is_some() && source.path.is_file()
+    source.video_end().is_some() && source.path.is_file()
 }
 
 /// What the editor changes.
@@ -322,7 +322,10 @@ impl EncoderApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let duration = source.media.duration().unwrap_or(1.);
+        let Some(duration) = source.video_end() else {
+            self.notify("Could not determine where the selected video stream ends.", true, cx);
+            return;
+        };
         let start = start.clamp(0., duration);
         let end = end.unwrap_or(duration).clamp(start, duration);
         let (regions, video_regions) = match target {
@@ -660,7 +663,9 @@ impl EncoderApp {
             let position = model::parse_time(&text)?;
             ensure!(
                 position <= editor.duration + 0.0005,
-                "Timestamp exceeds video duration."
+                "Video stream #{} ends at {}.",
+                editor.source.video,
+                model::sequence_time(editor.duration)
             );
             let position = position.min(editor.duration);
             match timestamp {

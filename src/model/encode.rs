@@ -26,6 +26,10 @@ pub struct Encode {
 }
 
 impl Encode {
+    pub fn validate_video_range(&self) -> Result<()> {
+        self.source.validate_video_range(self.start, self.end)
+    }
+
     pub fn duration(&self) -> f64 {
         self.end - self.start
     }
@@ -111,17 +115,7 @@ pub fn expand_sequence(
     video_regions: &[VideoRegion],
 ) -> Result<Vec<Encode>> {
     ensure!(output_dir.is_dir(), "Select a valid output directory.");
-    ensure!(
-        start.is_finite() && end.is_finite() && start >= 0.0 && end > start,
-        "End time must be after start time."
-    );
-    if let Some(duration) = source.media.duration() {
-        ensure!(
-            end <= duration + 0.05,
-            "The sequence exceeds the duration of {}.",
-            source.path.display()
-        );
-    }
+    source.validate_video_range(start, end)?;
     let base = base.trim_end_matches(".webm");
     validate_name(base)?;
     preset.validate()?;
@@ -191,7 +185,11 @@ mod tests {
         let source = Source {
             path: "video.mkv".into(),
             media: super::super::Media {
-                streams: Vec::new(),
+                streams: vec![super::super::media::Stream {
+                    codec_type: "video".into(),
+                    duration: Some("1".into()),
+                    ..Default::default()
+                }],
                 format: Default::default(),
                 chapters: Vec::new(),
             },

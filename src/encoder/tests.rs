@@ -25,6 +25,64 @@ pub(super) fn test_tools() -> Tools {
 
 #[test]
 #[ignore = "requires FFmpeg and FFprobe"]
+fn rejects_ranges_past_the_selected_video_even_when_the_container_is_longer() -> Result<()> {
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("short video.mkv");
+    let status = command(&tools.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=24:d=2"])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-t",
+            "4",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "flac",
+        ])
+        .arg(&path)
+        .status()?;
+    ensure!(status.success(), "Could not generate the video fixture.");
+    let source = tools.source(path)?;
+    let container_end = source.media.duration().unwrap();
+    let video_end = source.video_end().unwrap();
+    assert!((video_end - 2.).abs() < 0.01);
+    assert!((container_end - 4.).abs() < 0.01);
+
+    let preset = Preset::default();
+    let invalid = model::expand_sequence(&source, temp.path(), "clip", 0., container_end, &preset, &[]);
+    assert!(
+        invalid
+            .unwrap_err()
+            .to_string()
+            .contains("End 00:04.000 is past the end of video stream #0 (00:02.000)")
+    );
+    let mut encode = model::expand_sequence(&source, temp.path(), "clip", 0., video_end, &preset, &[])?.remove(0);
+    let txt = super::output_command_path(&encode);
+    encode.end = container_end;
+    assert!(super::write_initial_commands(&encode).is_err());
+    assert!(!txt.exists());
+
+    let legacy = temp.path().join("legacy.txt");
+    std::fs::write(
+        &legacy,
+        r#"ffmpeg -ss 0 -to 4 -i "short video.mkv" -c:v libvpx-vp9 -crf 18 -b:v 0 -pass 2 clip.webm"#,
+    )?;
+    let mut legacy_jobs = super::import_commands(&tools, &legacy)?;
+    let mut queue = Queue::new(tools);
+    queue.add(vec![legacy_jobs.remove(0)], false)?;
+    let job = &queue.jobs[0];
+    assert!(job.error.as_deref().unwrap().contains("past the end of video stream"));
+    assert!(queue.enqueue(job.id).is_err());
+    assert!(!temp.path().join("clip.txt").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
 fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let tools = test_tools();
     let temp = tempfile::tempdir()?;

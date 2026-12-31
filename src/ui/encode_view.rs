@@ -49,6 +49,15 @@ impl EncoderApp {
 
     fn source_card(&self, index: usize, draft: &SourceDraft, cx: &mut Context<Self>) -> Div {
         let source = &draft.source;
+        let container_end = source
+            .media
+            .duration()
+            .map(model::sequence_time)
+            .unwrap_or_else(|| "Unknown".into());
+        let video_end = source
+            .video_end()
+            .map(model::sequence_time)
+            .unwrap_or_else(|| "Unknown".into());
 
         panel()
             .gap_4()
@@ -74,13 +83,7 @@ impl EncoderApp {
                             .flex_col()
                             .gap_1()
                             .child(heading(filename(&source.path)))
-                            .child(label(
-                                source
-                                    .media
-                                    .duration()
-                                    .map(model::time_label)
-                                    .unwrap_or_else(|| "Unknown duration".into()),
-                            )),
+                            .child(label(format!("Video ends at {video_end} · Container {container_end}"))),
                     )
                     .child(
                         button(("video-editor", index), "Video editor").small().on_click(

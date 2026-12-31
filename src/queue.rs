@@ -132,6 +132,9 @@ impl Queue {
 
         for encode in &encodes {
             self.check_renamed_commands(encode, None)?;
+            if queued || encode.command_file.is_none() {
+                encode.validate_video_range()?;
+            }
             ensure!(
                 !encode.output.exists() || (!queued && encode.command_file.is_some()),
                 "A file already exists at {}.",
@@ -145,16 +148,19 @@ impl Queue {
         }
 
         for encode in &encodes {
-            encoder::prepare_commands(encode)?;
+            if encode.validate_video_range().is_ok() {
+                encoder::prepare_commands(encode)?;
+            }
         }
         let count = encodes.len();
         for encode in encodes {
+            let error = encode.validate_video_range().err().map(|error| format!("{error:#}"));
             self.jobs.push(Job {
                 id: self.next_id,
                 encode,
                 status: if queued { Status::Queued } else { Status::Available },
                 progress: Progress::default(),
-                error: None,
+                error,
                 renamed: None,
             });
             self.next_id += 1;
@@ -168,6 +174,7 @@ impl Queue {
             .iter()
             .position(|job| job.id == id && matches!(job.status, Status::Available | Status::Stopped | Status::Failed))
             .ok_or_else(|| anyhow::anyhow!("This encode is not available to queue."))?;
+        self.jobs[index].encode.validate_video_range()?;
         let output = &self.jobs[index].encode.output;
         ensure!(
             !output.exists(),

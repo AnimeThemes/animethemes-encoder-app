@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
 
@@ -100,7 +102,90 @@ impl Tools {
 
     pub fn source(&self, path: PathBuf) -> Result<Source> {
         let media = self.probe(&path)?;
-        Source::new(path, media)
+        let mut source = Source::new(path, media)?;
+        let missing: Vec<_> = source
+            .media
+            .videos()
+            .map(|stream| stream.index)
+            .filter(|index| source.media.video_end(*index).is_none())
+            .collect();
+        if !missing.is_empty() {
+            let origin = source.media.start_time();
+            let mut ends = HashMap::new();
+            if let Some(duration) = source.media.duration().filter(|duration| *duration > 30.) {
+                ends = self.video_packet_ends(&source.path, origin, Some(origin + duration - 30.))?;
+            }
+            if missing.iter().any(|index| !ends.contains_key(index)) {
+                ends = self.video_packet_ends(&source.path, origin, None)?;
+            }
+            for stream in &mut source.media.streams {
+                if missing.contains(&stream.index) {
+                    stream.packet_end = ends.get(&stream.index).copied();
+                }
+            }
+        }
+        Ok(source)
+    }
+
+    fn video_packet_ends(&self, path: &Path, origin: f64, tail: Option<f64>) -> Result<HashMap<u32, f64>> {
+        let mut probe = command(&self.ffprobe);
+        probe.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_packets",
+            "-show_entries",
+            "packet=stream_index,pts_time,dts_time,duration_time",
+            "-of",
+            "compact=p=0",
+        ]);
+        if let Some(tail) = tail {
+            probe.args(["-read_intervals", &format!("{tail:.6}%")]);
+        }
+        let mut probe = probe
+            .arg(path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Could not start FFprobe to find the end of the video.")?;
+        let mut ends = HashMap::<u32, f64>::new();
+        for line in BufReader::new(probe.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+        {
+            let mut index = None;
+            let mut pts = None;
+            let mut dts = None;
+            let mut duration = None;
+            for field in line.split('|') {
+                if let Some((key, value)) = field.split_once('=') {
+                    match key {
+                        "stream_index" => index = value.parse::<u32>().ok(),
+                        "pts_time" => pts = value.parse::<f64>().ok(),
+                        "dts_time" => dts = value.parse::<f64>().ok(),
+                        "duration_time" => duration = value.parse::<f64>().ok(),
+                        _ => {}
+                    }
+                }
+            }
+            if let (Some(index), Some(time)) = (index, pts.or(dts)) {
+                let end = time + duration.unwrap_or(0.).max(0.) - origin;
+                if end.is_finite() && end > 0. {
+                    let latest = ends.entry(index).or_default();
+                    *latest = latest.max(end);
+                }
+            }
+        }
+        if !probe.wait()?.success() {
+            ensure!(
+                tail.is_some(),
+                "FFprobe could not read the video packets in {}.",
+                path.display()
+            );
+            ends.clear();
+        }
+        Ok(ends)
     }
 }
 

@@ -364,8 +364,8 @@ impl Form {
                 let start = sequence.start_time(cx)?;
                 let end = sequence
                     .end_time(cx)?
-                    .or(draft.source.media.duration())
-                    .context("Enter an end time.")?;
+                    .or(draft.source.video_end())
+                    .context("Could not determine the end of the selected video stream.")?;
 
                 let name = draft.output_name(index, cx);
 

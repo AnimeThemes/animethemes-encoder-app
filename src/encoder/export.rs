@@ -89,6 +89,7 @@ pub fn write_initial_commands(job: &Encode) -> Result<()> {
 }
 
 pub(super) fn write_output_commands(job: &Encode, audio: &str) -> Result<()> {
+    job.validate_video_range()?;
     let destination = output_command_path(job);
     let (encode, passlog) = command_paths(job)?;
     let mut file = tempfile::NamedTempFile::new_in(destination.parent().context("Missing output directory.")?)?;
@@ -206,6 +207,10 @@ pub fn clear_output_commands(job: &Encode) -> Result<PathBuf> {
 }
 
 pub fn export_outputs(tools: &Tools, jobs: &[Encode]) -> Result<()> {
+    for job in jobs {
+        job.validate_video_range()
+            .with_context(|| format!("Could not export {}", job.output.display()))?;
+    }
     for job in jobs {
         let audio = measure_audio(tools, job, &Control::default(), None, |_| {})?;
         write_output_commands(job, &audio)?;

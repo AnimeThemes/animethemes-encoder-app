@@ -100,7 +100,16 @@ pub(super) fn second_pass_args(encode: &Encode, passlog: &Path, output: &Path, a
         "-ar",
         "48000",
     ]));
-    if encode.limit_size {
+    if let Some(limit) = size_limit(encode) {
+        pair(&mut second, "-fs", limit.to_string());
+    }
+    second.extend(args(&["-f", "webm"]));
+    second.push(output.as_os_str().to_owned());
+    second
+}
+
+fn size_limit(encode: &Encode) -> Option<u64> {
+    encode.limit_size.then(|| {
         let height = encode
             .source
             .media
@@ -117,12 +126,8 @@ pub(super) fn second_pass_args(encode: &Encode, passlog: &Path, output: &Path, a
                 scale.split(':').nth(1)?.parse::<u32>().ok().filter(|h| *h > 0)
             })
             .unwrap_or(height);
-        let limit = (((scaled_height as f64 * 6500.0 + 475000.0) * encode.duration()) / 8.0).round() as u64;
-        pair(&mut second, "-fs", limit.to_string());
-    }
-    second.extend(args(&["-f", "webm"]));
-    second.push(output.as_os_str().to_owned());
-    second
+        (((scaled_height as f64 * 6500.0 + 475000.0) * encode.duration()) / 8.0).round() as u64
+    })
 }
 
 /// Share of the total time spent in each stage. The second pass uses the
@@ -155,6 +160,7 @@ impl Drop for PartialOutput {
 }
 
 fn encode(tools: &Tools, encode: &Encode, id: u64, control: &Control, tx: &Sender<Event>) -> Result<()> {
+    encode.validate_video_range()?;
     ensure!(!encode.output.exists(), "The output file already exists.");
     let parent = encode.output.parent().context("Invalid output directory.")?;
     let work = tempfile::tempdir_in(parent)?;
@@ -167,7 +173,8 @@ fn encode(tools: &Tools, encode: &Encode, id: u64, control: &Control, tx: &Sende
         control,
         Some((id, tx)),
         report(id, tx, "Analyzing audio", 0.0, AUDIO_SHARE, duration),
-    )?;
+    )
+    .context("Audio analysis failed")?;
     super::export::write_output_commands(encode, &audio_filter)?;
     let first = first_pass_args(encode, &passlog);
     run(
@@ -176,7 +183,8 @@ fn encode(tools: &Tools, encode: &Encode, id: u64, control: &Control, tx: &Sende
         control,
         Some((id, tx)),
         report(id, tx, "Pass 1 of 2", AUDIO_SHARE, FIRST_PASS_SHARE, duration),
-    )?;
+    )
+    .context("Video pass 1 of 2 failed")?;
     let second = second_pass_args(encode, &passlog, &output.path, &audio_filter);
     run(
         tools,
@@ -191,14 +199,35 @@ fn encode(tools: &Tools, encode: &Encode, id: u64, control: &Control, tx: &Sende
             1.0 - AUDIO_SHARE - FIRST_PASS_SHARE,
             duration,
         ),
-    )?;
+    )
+    .context("Video pass 2 of 2 failed")?;
     control.checkpoint(Some((id, tx)))?;
-    let actual = tools
-        .probe(&output.path)?
-        .duration()
-        .context("Output has no valid duration.")?;
+    let media = tools.probe(&output.path).context("Could not verify the encoded WebM")?;
+    let video = media
+        .videos()
+        .next()
+        .context("Pass 2 finished without writing a video stream.")?;
+    let actual = media
+        .video_end(video.index)
+        .or_else(|| media.duration())
+        .context("Pass 2 finished, but the output video has no readable duration.")?;
     if actual + 0.5 < duration {
-        bail!("Output is incomplete ({actual:.2}s of {duration:.2}s). Adjust the bitrate or size limit.");
+        let bytes = std::fs::metadata(&output.path)?.len();
+        let mib = |bytes: u64| bytes as f64 / 1_048_576.;
+        if let Some(limit) = size_limit(encode).filter(|limit| bytes >= *limit) {
+            bail!(
+                "Pass 2 reached the file size limit ({:.2} MiB, limit {:.2} MiB) after {actual:.2}s of {duration:.2}s. Increase CRF, reduce bitrate, or disable the size limit.",
+                mib(bytes),
+                mib(limit)
+            );
+        }
+        let size = size_limit(encode).map_or_else(
+            || format!("{:.2} MiB with no size limit enabled", mib(bytes)),
+            |limit| format!("{:.2} MiB of a {:.2} MiB limit", mib(bytes), mib(limit)),
+        );
+        bail!(
+            "Pass 2 wrote {actual:.2}s of video for a {duration:.2}s sequence ({size}). Check whether the source has missing frames or a video filter shortens the output."
+        );
     }
     control.checkpoint(Some((id, tx)))?;
     output.completed = true;

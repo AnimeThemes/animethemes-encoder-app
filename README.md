@@ -30,6 +30,8 @@ To upgrade from a version that bundled FFmpeg, extract this ZIP over the app fil
 
 ## Video editor and notifications
 
+**Source videos** shows the end of the selected video stream and the container duration. Leaving **End** blank uses the end of the video stream. An imported TXT with an out-of-range end can be edited before it is queued or exported.
+
 Selecting a source video opens it in the video editor. Use the **Video editor** button of a source to open it again, or of a queued or imported encode while editing it. Open the video editor to play or pause the selected video and audio streams, seek through the source, and adjust preview volume. Edit the playback position, start, or end directly and press Enter or click elsewhere, or step each value by individual frames. Seeking keeps playback running when it was playing. The sequence list allows renaming, editing, adding, and deleting sequences for the current source. Switching to another sequence saves the current range. Sequence times are displayed as `MM:SS.mmm`, with exact frame boundaries retained internally.
 
 A single slider holds the start, position, and end. The **Pointer** button chooses whether the position can leave the selected area; when it is locked, seeking and playback stay between the start and end.
