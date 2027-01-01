@@ -95,7 +95,7 @@ impl EncoderApp {
             }
             PlayerAction::Frame(forward) => {
                 let (start, end) = editor.limits();
-                let current = frame_at(&editor.times, editor.cursor).unwrap_or(editor.cursor);
+                let current = editor.frame_for_position(editor.cursor).unwrap_or(editor.cursor);
                 if let Some(next) =
                     adjacent_frame(&editor.times, current, forward).filter(|time| (start..=end).contains(time))
                 {

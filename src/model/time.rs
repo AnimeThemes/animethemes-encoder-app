@@ -41,13 +41,17 @@ pub fn sequence_time(seconds: f64) -> String {
 /// Time for FFmpeg commands. Minutes stop at 59 there, so hours are added when
 /// needed. Rounding down keeps the start frame in and the end frame out.
 pub fn command_time(seconds: f64) -> String {
-    let ms = (seconds.max(0.0) * 1000.0 + 0.001).floor() as u64;
+    let ms = command_milliseconds(seconds);
     let time = format!("{:02}:{:02}.{:03}", ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
     if ms < 3_600_000 {
         time
     } else {
         format!("{:02}:{time}", ms / 3_600_000)
     }
+}
+
+pub fn command_milliseconds(seconds: f64) -> u64 {
+    (seconds.max(0.0) * 1000.0 + 0.001).floor() as u64
 }
 
 #[cfg(test)]

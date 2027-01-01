@@ -186,7 +186,7 @@ impl EncoderApp {
                 el.child(
                     Button::new("player-compare")
                         .icon(IconName::Columns2)
-                        .tooltip("Compare video filters")
+                        .tooltip("Compare video filters before VP9 encoding")
                         .accessibility_label("Compare video filters")
                         .toggled(editor.player.compare)
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_comparison(window, cx))),
@@ -404,8 +404,8 @@ impl EncoderApp {
                         .text_xs()
                         .child(text)
                 };
-                el.child(tag("Original").absolute().top_2().left_2())
-                    .child(tag("Filtered").absolute().top_2().right_2())
+                el.child(tag("Source").absolute().top_2().left_2())
+                    .child(tag("Filtered preview").absolute().top_2().right_2())
             })
     }
 }

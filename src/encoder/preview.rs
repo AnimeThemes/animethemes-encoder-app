@@ -1,3 +1,4 @@
+use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -65,6 +66,50 @@ pub(super) fn preview_graph(effects: &str, fit: &str, compare: bool) -> String {
     }
 }
 
+/// M2TS output seeking uses the source clock. Seek near the target first,
+/// retaining timestamps, then trim exactly on that clock before preview filters.
+pub(super) fn seek_input(process: &mut Command, source: &Source, time: f64) {
+    if source.seeks_output() {
+        const PREROLL: f64 = 8.;
+        process.args(["-copyts", "-start_at_zero"]);
+        if time > PREROLL {
+            process.args(["-ss", &format!("{:.6}", time - PREROLL)]);
+        }
+    } else {
+        process.args(["-ss", &format!("{time:.6}")]);
+    }
+    process.arg("-i").arg(&source.path);
+}
+
+pub(super) fn seek_filters(source: &Source, time: f64, audio: bool, graph: &str) -> String {
+    if !source.seeks_output() {
+        return graph.to_owned();
+    }
+    let position = crate::model::command_milliseconds(time) as f64 / 1000.;
+    let prefix = if audio { "a" } else { "" };
+    let seek = format!("{prefix}trim=start={position:.3},{prefix}setpts=PTS-({position:.3})/TB");
+    if graph.is_empty() {
+        seek
+    } else {
+        format!("{seek},{graph}")
+    }
+}
+
+/// Discard frames used to initialize temporal filters only after they have
+/// passed through the graph, so the displayed frame retains their history.
+pub(super) fn finish_preroll(source: &Source, graph: &str, decode_start: f64, position: f64) -> String {
+    if decode_start >= position {
+        return graph.to_owned();
+    }
+    let offset = if source.seeks_output() {
+        let timestamp = crate::model::command_milliseconds;
+        timestamp(position).saturating_sub(timestamp(decode_start)) as f64 / 1000.
+    } else {
+        (position - decode_start - 0.000001).max(0.)
+    };
+    format!("{graph},trim=start={offset:.6},setpts=PTS-STARTPTS")
+}
+
 pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
     let output = command(&tools.ffprobe)
         .args([
@@ -80,13 +125,7 @@ pub fn frame_times(tools: &Tools, source: &Source) -> Result<Vec<f64>> {
         .arg(&source.path)
         .output()?;
     ensure!(output.status.success(), "Could not read video timestamps.");
-    let start = source
-        .media
-        .format
-        .start_time
-        .as_deref()
-        .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(0.);
+    let start = source.media.start_time();
     let mut times = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
@@ -106,10 +145,13 @@ pub fn frame(
     effects: &str,
     compare: bool,
     size: PreviewSize,
+    history_start: Option<f64>,
 ) -> Result<PreviewFrame> {
     let paired = compare && !effects.is_empty();
     let graph = preview_graph(effects, &size.fit(paired), paired);
-    let image = decode_frame(tools, source, time, &graph, false)?;
+    let decode_start = history_start.unwrap_or(time);
+    let graph = finish_preroll(source, &graph, decode_start, time);
+    let image = decode_frame(tools, source, decode_start, &graph, false)?;
     Ok(PreviewFrame { image, paired })
 }
 
@@ -128,23 +170,24 @@ fn decode_frame(tools: &Tools, source: &Source, time: f64, graph: &str, thumbnai
     if thumbnail {
         process.args(["-threads", "2", "-filter_threads", "1"]);
     }
+    process.args(["-hide_banner", "-loglevel", "error"]);
+    let start = if source.seeks_output() {
+        time
+    } else {
+        (time - 0.000001).max(0.)
+    };
+    seek_input(&mut process, source, start);
+    let graph = seek_filters(source, start, false, graph);
     let output = process
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{:.6}", (time - 0.000001).max(0.)),
-            "-i",
-        ])
-        .arg(&source.path)
         .args([
             "-map",
             &format!("0:{}", source.video),
             "-frames:v",
             "1",
             "-vf",
-            graph,
+            &graph,
+            "-fps_mode",
+            "passthrough",
             "-f",
             "image2pipe",
             "-vcodec",

@@ -3,6 +3,21 @@ use model::{VideoEffect, VideoRegion};
 use super::*;
 
 impl VideoEditor {
+    pub(super) fn video_history_start(&self, time: f64, effects: &str) -> Option<f64> {
+        if !effects.contains("hqdn3d") {
+            return None;
+        }
+        // Normal inputs decode from the sequence start. For M2TS the encode
+        // already has source frames available before the output-side cut.
+        let earliest = if (self.start..self.end).contains(&time) {
+            self.source.filter_origin(self.start)
+        } else {
+            0.
+        };
+        let history_start = (time - 1.).max(earliest);
+        (history_start < time).then_some(history_start)
+    }
+
     pub(super) fn selected_video_range(&self) -> Option<(f64, f64)> {
         match self.video_selection {
             Selection::None => None,

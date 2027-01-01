@@ -12,7 +12,7 @@ use image::{Frame, RgbaImage};
 use rodio::{OutputStream, OutputStreamBuilder, Sink};
 
 use super::Tools;
-use super::preview::{PreviewFrame, PreviewSize, preview_graph};
+use super::preview::{PreviewFrame, PreviewSize, finish_preroll, preview_graph, seek_filters, seek_input};
 use super::tools::command;
 use crate::model::{AudioRegion, Source, audio_gain};
 
@@ -30,6 +30,7 @@ pub struct PreviewEffects {
     pub audio_origin: f64,
     /// Timed video filters based on the playback clock.
     pub video: String,
+    pub video_history_start: Option<f64>,
     pub compare: bool,
     pub size: PreviewSize,
 }
@@ -117,19 +118,8 @@ impl Drop for Decoder {
 
 pub(super) fn input(tools: &Tools, source: &Source, start: f64) -> Command {
     let mut process = command(&tools.ffmpeg);
-    process
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-threads",
-            "2",
-            "-ss",
-            &format!("{start:.6}"),
-            "-i",
-        ])
-        .arg(&source.path);
+    process.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2"]);
+    seek_input(&mut process, source, start);
     process
 }
 
@@ -166,8 +156,9 @@ impl Pcm {
     ) -> Result<Self> {
         let mut command = input(tools, source, start);
         command.args(["-map", &format!("0:{}", source.audio), "-vn"]);
-        if !filter.is_empty() {
-            command.args(["-af", filter]);
+        let graph = seek_filters(source, start, true, filter);
+        if !graph.is_empty() {
+            command.args(["-af", &graph]);
         }
         command.args(["-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]);
         let mut decoder = Decoder::spawn(command)?;
@@ -263,10 +254,17 @@ fn play(
     effects: &PreviewEffects,
     sender: &SyncSender<PlaybackEvent>,
 ) -> Result<()> {
-    let mut command = input(tools, source, start);
+    let video_start = effects.video_history_start.unwrap_or(start);
+    let mut command = input(tools, source, video_start);
     let paired = effects.compare && !effects.video.is_empty();
-    let fit = format!("fps={FPS},{}", effects.size.fit(true));
-    let graph = preview_graph(&effects.video, &fit, paired);
+    let fit = effects.size.fit(true);
+    let graph = if video_start < start {
+        let graph = preview_graph(&effects.video, &fit, paired);
+        format!("{},fps={FPS}", finish_preroll(source, &graph, video_start, start))
+    } else {
+        preview_graph(&effects.video, &format!("fps={FPS},{fit}"), paired)
+    };
+    let graph = seek_filters(source, video_start, false, &graph);
     command.args([
         "-map",
         &format!("0:{}", source.video),

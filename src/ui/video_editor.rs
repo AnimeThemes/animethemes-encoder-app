@@ -170,6 +170,16 @@ pub(super) struct VideoEditor {
 }
 
 impl VideoEditor {
+    fn frame_for_position(&self, position: f64) -> Option<f64> {
+        if self.source.seeks_output() {
+            let cutoff = model::command_milliseconds(position) as f64 / 1000.;
+            let index = self.times.partition_point(|time| *time + 0.000001 < cutoff);
+            self.times.get(index).or_else(|| self.times.last()).copied()
+        } else {
+            frame_at(&self.times, position)
+        }
+    }
+
     fn read_only(&self) -> bool {
         self.target == Target::Result
     }
@@ -565,6 +575,11 @@ impl EncoderApp {
         editor.position(position, true, window, cx);
         editor.player.preview_size = size;
         let filters = if editor.filtered { filters } else { String::new() };
+        let video = encoder::join_preview_filters(&editor.playback_effects(position), &variant);
+        let video_history_start = editor.video_history_start(position, &video);
+        let video = video_history_start.map_or(video, |start| {
+            encoder::join_preview_filters(&editor.playback_effects(start), &variant)
+        });
         editor.playback = Some(encoder::Playback::start(
             self.tools.clone(),
             editor.source.clone(),
@@ -574,7 +589,8 @@ impl EncoderApp {
                 regions: editor.preview_regions(),
                 audio: filters,
                 audio_origin: editor.source.filter_origin(editor.start),
-                video: encoder::join_preview_filters(&editor.playback_effects(position), &variant),
+                video,
+                video_history_start,
                 compare: editor.player.compare,
                 size,
             },
@@ -740,7 +756,13 @@ impl EncoderApp {
         let Some(editor) = self.video_editor.as_mut() else {
             return;
         };
-        let next = adjacent_frame(&editor.times, editor.time(timestamp), forward);
+        let time = editor.time(timestamp);
+        let time = if timestamp == Timestamp::Cursor {
+            editor.frame_for_position(time).unwrap_or(time)
+        } else {
+            time
+        };
+        let next = adjacent_frame(&editor.times, time, forward);
         let Some(next) = next else { return };
         self.change_timestamp(timestamp, next, window, cx);
     }
@@ -749,13 +771,7 @@ impl EncoderApp {
         let Some(editor) = self.video_editor.as_mut() else {
             return;
         };
-        let cursor = editor
-            .times
-            .iter()
-            .rev()
-            .copied()
-            .find(|t| *t <= editor.cursor + 0.0005)
-            .unwrap_or(editor.cursor);
+        let cursor = editor.frame_for_position(editor.cursor).unwrap_or(editor.cursor);
         if start {
             editor.start = cursor.min(editor.end);
         } else {

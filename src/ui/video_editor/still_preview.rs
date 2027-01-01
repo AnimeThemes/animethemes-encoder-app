@@ -6,6 +6,7 @@ struct Request {
     effects: String,
     compare: bool,
     size: encoder::PreviewSize,
+    history_start: Option<f64>,
 }
 
 #[derive(Default)]
@@ -43,7 +44,9 @@ impl EncoderApp {
         let size = self.player_resolution(window, false);
         let Some(editor) = &mut self.video_editor else { return };
         let position = editor.cursor;
-        let time = frame_at(&editor.times, position).unwrap_or(position.min(editor.duration - 0.001).max(0.));
+        let time = editor
+            .frame_for_position(position)
+            .unwrap_or(position.min(editor.duration - 0.001).max(0.));
         let generation = editor.generation;
         cx.notify();
         if editor.still_preview.last_frame == Some((generation, time, size)) {
@@ -52,12 +55,22 @@ impl EncoderApp {
         editor.loading = true;
         editor.player.preview_size = size;
         editor.still_preview.last_frame = Some((generation, time, size));
+        let effects = encoder::join_preview_filters(&editor.frame_effects(time), &variant);
+        let history_start = if editor.still_preview.scrub_generation == Some(generation) {
+            None
+        } else {
+            editor.video_history_start(time, &effects)
+        };
+        let effects = history_start.map_or(effects, |start| {
+            encoder::join_preview_filters(&editor.playback_effects(start), &variant)
+        });
         editor.still_preview.pending = Some(Request {
             generation,
             time,
-            effects: encoder::join_preview_filters(&editor.frame_effects(time), &variant),
+            effects,
             compare: editor.player.compare,
             size,
+            history_start,
         });
         if editor.still_preview.running {
             return;
@@ -93,6 +106,7 @@ impl EncoderApp {
                             &request.effects,
                             request.compare,
                             request.size,
+                            request.history_start,
                         )
                     })
                     .await;

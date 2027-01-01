@@ -25,6 +25,106 @@ pub(super) fn test_tools() -> Tools {
 
 #[test]
 #[ignore = "requires FFmpeg and FFprobe"]
+fn temporal_preview_matches_continuous_filtering() -> Result<()> {
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("temporal.mkv");
+    let status = command(&tools.ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=160x90:r=24,geq=lum='100+4*sin(N+X+Y)':cb=128:cr=128",
+        ])
+        .args([
+            "-f", "lavfi", "-i", "anullsrc", "-t", "2", "-c:v", "ffv1", "-c:a", "flac",
+        ])
+        .arg(&path)
+        .status()?;
+    ensure!(status.success(), "Could not create the temporal filter fixture.");
+    let source = tools.source(path)?;
+    let size = super::PreviewSize::default();
+    let graph = "hqdn3d=0:0:3:3,gradfun,unsharp";
+    let cold = super::frame(&tools, &source, 1., graph, false, size, None)?;
+    let warmed = super::frame(&tools, &source, 1., graph, false, size, Some(0.))?;
+    assert_ne!(cold.image.as_bytes(0), warmed.image.as_bytes(0));
+
+    let fit = size.fit(false);
+    let reference = command(&tools.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&source.path)
+        .args([
+            "-an",
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!(r"{graph},{fit},select=eq(n\,24)"),
+        ])
+        .args(["-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1"])
+        .output()?;
+    ensure!(
+        reference.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reference.stderr)
+    );
+    let mut pixels = image::load_from_memory(&reference.stdout)?.to_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    assert!(warmed.image.as_bytes(0).unwrap() == pixels.as_raw());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
+fn m2ts_preview_matches_the_first_encoded_frame() -> Result<()> {
+    let tools = test_tools();
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("offset.m2ts");
+    let status = command(&tools.ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=24000/1001",
+        ])
+        .args(["-itsoffset", "0.11", "-f", "lavfi", "-i", "anullsrc", "-t", "18"])
+        .args(["-c:v", "libx264", "-g", "96", "-c:a", "ac3"])
+        .arg(&path)
+        .status()?;
+    ensure!(status.success(), "Could not create the M2TS fixture.");
+    let source = tools.source(path)?;
+    assert!(source.media.start_time() > 0.);
+    let size = super::PreviewSize::default();
+    for start in [1.220, 4.100, 8.040, 12.002, 15.500] {
+        let encode =
+            model::expand_sequence(&source, temp.path(), "clip", start, start + 1., &Preset::default(), &[])?.remove(0);
+        let preview = super::frame(&tools, &source, start, "", false, size, None)?;
+        let output = command(&tools.ffmpeg)
+            .args(["-v", "error"])
+            .args(super::arguments::input_args(&encode))
+            .args(["-map", "0:v:0", "-an", "-frames:v", "1", "-vf", &size.fit(false)])
+            .args(["-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1"])
+            .output()?;
+        ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let mut pixels = image::load_from_memory(&output.stdout)?.to_rgba8();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        assert!(
+            preview.image.as_bytes(0).unwrap() == pixels.as_raw(),
+            "Different frame at {start}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg and FFprobe"]
 fn rejects_ranges_past_the_selected_video_even_when_the_container_is_longer() -> Result<()> {
     let tools = test_tools();
     let temp = tempfile::tempdir()?;
@@ -117,8 +217,8 @@ fn queue_runs_new_jobs_and_stops_active_jobs() -> Result<()> {
     let times = super::frame_times(&tools, &source)?;
     assert!(times.len() > 60);
     assert!(times.windows(2).all(|frames| frames[0] < frames[1]));
-    let first_frame = super::frame(&tools, &source, times[0], "", false, Default::default())?;
-    let next_frame = super::frame(&tools, &source, times[1], "", false, Default::default())?;
+    let first_frame = super::frame(&tools, &source, times[0], "", false, Default::default(), None)?;
+    let next_frame = super::frame(&tools, &source, times[1], "", false, Default::default(), None)?;
     assert_ne!(first_frame.image.as_bytes(0), next_frame.image.as_bytes(0));
     let thumbnail = super::thumbnail(&tools, &source, times[24])?;
     assert_eq!(thumbnail.as_bytes(0).unwrap().len(), 176 * 99 * 4);
@@ -591,7 +691,7 @@ fn video_regions_apply_to_the_selected_frames_and_round_trip_through_txt() -> Re
             1.,
             0.,
         );
-        let comparison = super::frame(&tools, &source, 2.5, &effects, true, Default::default())?;
+        let comparison = super::frame(&tools, &source, 2.5, &effects, true, Default::default(), None)?;
         assert!(comparison.paired);
         assert_eq!(i32::from(comparison.image.size(0).width), 1920);
         let pixels = comparison.image.as_bytes(0).unwrap();
@@ -611,7 +711,7 @@ fn video_regions_apply_to_the_selected_frames_and_round_trip_through_txt() -> Re
             0.,
         );
         let size = super::PreviewSize::for_view(1920., 1080., false);
-        let enlarged = super::frame(&tools, &source, 3.5, &effects, true, size)?;
+        let enlarged = super::frame(&tools, &source, 3.5, &effects, true, size, None)?;
         assert!(enlarged.paired);
         assert_eq!(i32::from(enlarged.image.size(0).width), 3840);
         assert!(i32::from(enlarged.image.size(0).height) >= 1080);
